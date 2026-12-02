@@ -29,19 +29,24 @@ The shell's hot reload doesn't follow symlinks. After editing `BarWidget.qml`, r
 
 Click the lock icon in the bar. If you haven't set a database in `shell.json`, click the path field (or press Enter on it) to choose your `.kdbx` file in the system file chooser. Then enter your master password and press Enter. The plugin remembers the last database you opened in `~/.local/state/omarchy-keepass/database`.
 
-Once the database is unlocked, the icon shows an open lock with an accent dot. Type to search: each word must match the title, username, URL, or group.
+Once the database is unlocked, the icon shows an open lock with an accent dot.
+
+With the search box empty, the panel shows your groups as a tree. If every entry is inside one top-level group, that group starts expanded. Each entry row shows its title and username, so entries that share a title (for example, several called "Email") are easy to tell apart.
+
+Type to search instead: each word must match the title, username, URL, or group. Results are a flat list with title matches first, and each result shows its group.
 
 | Key | Action |
 |---|---|
-| Enter or click | Copy password |
+| Enter or click | Copy password, or open/close a group |
 | Shift+Enter | Copy username |
 | Ctrl+T | Copy TOTP code |
 | Ctrl+O | Open the URL (http/https only; other URLs are copied) |
-| Up/Down, Ctrl+J/K, Ctrl+N/P | Move the selection |
+| Up/Down, Ctrl+J/K, Ctrl+N/P, PgUp/PgDn | Move the selection |
+| Right / Left | Expand a group or step into it / collapse it or go to its parent |
 | Ctrl+L | Lock |
-| Esc | Close |
+| Esc | Clear the search, then close |
 
-Each row also has buttons for these actions.
+The selected or hovered entry also shows buttons for these actions. The header has expand-all/collapse-all, reload, and lock buttons.
 
 ### Hotkey and IPC
 
@@ -84,14 +89,14 @@ You can also set them from the command line, for example `omarchy bar set edwin.
 
 - While the database is unlocked, the shell process holds the master password in memory. Locking, auto-lock, or a failed reload clears it. Every action reopens the database with `keepassxc-cli`, which runs the key derivation function again. With strong KDF settings, each copy can take about a second.
 - The master password goes to `keepassxc-cli` on stdin and to the helper script through an environment variable, so it never appears in process arguments (`ps`).
-- When the database opens, `kp-helper` turns the CSV export into entry metadata: title, username, URL, group, and whether the entry has TOTP. Passwords, notes, and TOTP seeds never reach the shell. They're fetched one at a time when you copy them.
+- When the database opens, `kp-helper` and `kp-xml` turn the XML export into entry metadata: UUID, title, username, URL, group, and whether the entry has TOTP. Passwords, notes, and TOTP seeds never reach the shell. When you copy one, the helper exports the database again and takes just that field from the entry with that UUID. TOTP codes are computed locally from the entry's `otp` URI or legacy `TOTP Seed`/`TOTP Settings`, including Steam codes.
 - Copied secrets are marked with `wl-copy --sensitive`. Omarchy's clipboard history and other managers that respect that hint don't record them.
 - The widget displays all database text as plain text, and notification bodies are markup-escaped.
 - The panel is read-only: it can't add, edit, or delete entries. Use KeePassXC for that.
 
 ## Limitations
 
-- `keepassxc-cli` finds entries by `group/title` path. Entries whose title contains `/` can't be copied from the panel and show a ⚠ icon. If two entries in the same group share a title, copying uses the first one.
+- Field references are resolved only in the `{REF:<field>@I:<uuid>}` form (by UUID), which is what KeePassXC creates. References that search by title or other fields are copied as they are.
 - Entries in the Recycle Bin are hidden.
 - YubiKey challenge-response isn't supported.
 - Each monitor's bar has its own panel and its own lock state. `omarchy-shell edwin.keepass lock` locks all of them.

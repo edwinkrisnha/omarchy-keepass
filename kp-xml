@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Read a KeePassXC XML export on stdin (used by kp-helper).
+
+  kp-xml list        One JSON object per entry: uuid, title, username, url,
+                     group, totp (bool). Never passwords, notes, or seeds.
+  kp-xml get ATTR    Print one attribute of the entry whose UUID is in
+                     $KP_UUID. ATTR: password|username|url|totp.
+
+Entries are addressed by UUID, so entries with the same title in the same
+group (or a "/" in the title) are handled correctly.
+
+Exit codes: 0 ok, 1 bad input, 5 entry/attribute not found or empty.
+"""
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import struct
+import sys
+import time
+import urllib.parse
+import xml.etree.ElementTree as ET
+
+MAX_ENTRIES = 5000
+MAX_LEN = 300
+STEAM_CHARS = "23456789BCDFGHJKMNPQRTVWXY"
+
+
+def strings_of(entry):
+    out = {}
+    for s in entry.findall("String"):
+        key = s.findtext("Key") or ""
+        out[key] = s.findtext("Value") or ""
+    return out
+
+
+def walk(group, path, skip_uuid):
+    """Yield (group_path, entry) for live entries, skipping history and the
+    recycle bin."""
+    for entry in group.findall("Entry"):
+        yield path, entry
+    for child in group.findall("Group"):
+        if skip_uuid and child.findtext("UUID") == skip_uuid:
+            continue
+        name = child.findtext("Name") or ""
+        yield from walk(child, path + [name], skip_uuid)
+
+
+def load():
+    data = sys.stdin.buffer.read()
+    if not data.strip():
+        sys.exit(1)
+    root = ET.fromstring(data)
+    meta = root.find("Meta")
+    skip = None
+    if meta is not None and (meta.findtext("RecycleBinEnabled") or "").lower() == "true":
+        skip = meta.findtext("RecycleBinUUID")
+    top = root.find("Root/Group")
+    if top is None:
+        sys.exit(1)
+    return list(walk(top, [], skip))
+
+
+def has_totp(fields):
+    return bool(fields.get("otp") or fields.get("TOTP Seed"))
+
+
+def resolve_refs(value, by_uuid, depth=0):
+    """Resolve {REF:<field>@I:<uuid hex>} placeholders, as KeePassXC does."""
+    if depth > 5 or "{REF:" not in value:
+        return value
+    names = {"T": "Title", "U": "UserName", "P": "Password", "A": "URL", "N": "Notes"}
+
+    def sub(m):
+        field, uuid_hex = m.group(1).upper(), m.group(2)
+        try:
+            target = by_uuid.get(base64.b64encode(bytes.fromhex(uuid_hex)).decode())
+        except ValueError:
+            target = None
+        if target is None or field not in names:
+            return m.group(0)
+        return resolve_refs(strings_of(target).get(names[field], ""), by_uuid, depth + 1)
+
+    return re.sub(r"\{REF:([TUPAN])@I:([0-9a-fA-F]{32})\}", sub, value)
+
+
+def totp(fields):
+    secret, period, digits, algo, steam = "", 30, 6, "SHA1", False
+    if fields.get("otp"):
+        uri = urllib.parse.urlparse(fields["otp"])
+        q = urllib.parse.parse_qs(uri.query)
+        secret = (q.get("secret") or [""])[0]
+        period = int((q.get("period") or ["30"])[0])
+        digits = int((q.get("digits") or ["6"])[0])
+        algo = (q.get("algorithm") or ["SHA1"])[0].upper()
+        steam = (q.get("encoder") or [""])[0].lower() == "steam" or uri.hostname == "steam"
+    elif fields.get("TOTP Seed"):
+        secret = fields["TOTP Seed"]
+        settings = (fields.get("TOTP Settings") or "30;6").split(";")
+        period = int(settings[0] or 30)
+        if len(settings) > 1 and settings[1].upper() == "S":
+            steam = True
+        elif len(settings) > 1 and settings[1]:
+            digits = int(settings[1])
+    if not secret:
+        return ""
+    clean = re.sub(r"[\s=-]", "", secret).upper()
+    key = base64.b32decode(clean + "=" * (-len(clean) % 8))
+    digest = {"SHA1": hashlib.sha1, "SHA256": hashlib.sha256, "SHA512": hashlib.sha512}.get(algo, hashlib.sha1)
+    counter = struct.pack(">Q", int(time.time()) // max(1, period))
+    mac = hmac.new(key, counter, digest).digest()
+    offset = mac[-1] & 0x0F
+    code = struct.unpack(">I", mac[offset:offset + 4])[0] & 0x7FFFFFFF
+    if steam:
+        out = ""
+        for _ in range(5):
+            out += STEAM_CHARS[code % len(STEAM_CHARS)]
+            code //= len(STEAM_CHARS)
+        return out
+    return str(code % (10 ** digits)).zfill(digits)
+
+
+def cmd_list():
+    for count, (path, entry) in enumerate(load()):
+        if count >= MAX_ENTRIES:
+            break
+        f = strings_of(entry)
+        sys.stdout.write(json.dumps({
+            "uuid": entry.findtext("UUID") or "",
+            "title": f.get("Title", "")[:MAX_LEN],
+            "username": f.get("UserName", "")[:MAX_LEN],
+            "url": f.get("URL", "")[:MAX_LEN],
+            "group": "/".join(path)[:MAX_LEN],
+            "totp": has_totp(f),
+        }, ensure_ascii=False) + "\n")
+
+
+def cmd_get(attr):
+    want = os.environ.get("KP_UUID", "")
+    entries = [e for _, e in load()]
+    by_uuid = {e.findtext("UUID"): e for e in entries}
+    entry = by_uuid.get(want)
+    if entry is None:
+        print("Entry not found (was it moved or deleted?)", file=sys.stderr)
+        return 5
+    f = strings_of(entry)
+    if attr == "totp":
+        try:
+            value = totp(f)
+        except (ValueError, base64.binascii.Error):
+            print("This entry's TOTP settings are invalid", file=sys.stderr)
+            return 5
+    else:
+        key = {"password": "Password", "username": "UserName", "url": "URL"}.get(attr)
+        if key is None:
+            print(f"Unknown attribute: {attr}", file=sys.stderr)
+            return 1
+        value = resolve_refs(f.get(key, ""), by_uuid)
+    if not value:
+        print("That field is empty", file=sys.stderr)
+        return 5
+    sys.stdout.write(value)
+    return 0
+
+
+def main():
+    try:
+        if len(sys.argv) >= 2 and sys.argv[1] == "list":
+            cmd_list()
+            return 0
+        if len(sys.argv) >= 3 and sys.argv[1] == "get":
+            return cmd_get(sys.argv[2])
+    except ET.ParseError:
+        print("Couldn't parse the database export", file=sys.stderr)
+        return 1
+    print("Usage: kp-xml list | get <password|username|url|totp>", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,2 +1,3 @@
 *.kdbx
 *.png.tmp
+__pycache__/

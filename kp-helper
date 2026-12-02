@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Thin wrapper around keepassxc-cli for the KeePass bar widget.
 #
-#   kp-helper list                 One JSON object per entry on stdout. No
-#                                  passwords, notes, or TOTP seeds ever leave
-#                                  this script.
-#   kp-helper copy <attr>          Copy an attribute of $KP_ENTRY to the
-#                                  clipboard. attr: password|username|url|totp
+#   kp-helper list                 One JSON object per entry on stdout (see
+#                                  kp-xml). No passwords, notes, or TOTP
+#                                  seeds ever leave this script.
+#   kp-helper copy <attr>          Copy an attribute of the entry with UUID
+#                                  $KP_UUID to the clipboard.
+#                                  attr: password|username|url|totp
 #   kp-helper remember             Save $KP_DB as the last-used database.
 #
 # Inputs come from the environment, never argv, so they don't show up in
-# `ps`: KP_DB, KP_KEYFILE (optional), KP_PASSWORD, KP_ENTRY,
+# `ps`: KP_DB, KP_KEYFILE (optional), KP_PASSWORD, KP_UUID,
 # KP_CLEAR_SECONDS (clipboard auto-clear, 0 disables).
 #
 # Exit codes: 0 ok, 1 other error (message on stderr), 2 invalid
@@ -72,81 +73,34 @@ report_error() {
   fail 1 "${msg:-keepassxc-cli failed}"
 }
 
-read -r -d '' LIST_PY <<'EOF'
-import csv, io, json, sys
-
-MAX_ENTRIES = 5000
-MAX_LEN = 300
-
-data = sys.stdin.buffer.read().decode("utf-8", "replace")
-if not data.strip():
-    sys.exit(0)
-
-rows = csv.reader(io.StringIO(data, newline=""))
-header = next(rows, None) or []
-idx = {name: i for i, name in enumerate(header)}
-
-def col(row, name):
-    i = idx.get(name)
-    return row[i] if i is not None and i < len(row) else ""
-
-def clip(s):
-    return s[:MAX_LEN]
-
-entries = []
-for row in rows:
-    group = col(row, "Group")
-    title = col(row, "Title")
-    # The first group component is the root group, which keepassxc-cli
-    # paths leave out.
-    sub = group.split("/", 1)[1] if "/" in group else ""
-    if sub == "Recycle Bin" or sub.startswith("Recycle Bin/"):
-        continue
-    path = "/" + (sub + "/" if sub else "") + title
-    entries.append({
-        "title": clip(title),
-        "username": clip(col(row, "Username")),
-        "url": clip(col(row, "URL")),
-        "group": clip(sub),
-        "path": path,
-        "totp": col(row, "TOTP") != "",
-        # keepassxc-cli addresses entries by path, so a "/" in a title
-        # makes the entry unreachable from here.
-        "addressable": "/" not in title and title != "",
-    })
-    if len(entries) >= MAX_ENTRIES:
-        break
-
-counts = {}
-for e in entries:
-    counts[e["path"]] = counts.get(e["path"], 0) + 1
-for e in entries:
-    # keepassxc-cli resolves duplicate paths to the first match only.
-    e["duplicate"] = counts[e["path"]] > 1
-    if len(e["path"]) > 4096:
-        e["addressable"] = False
-    sys.stdout.write(json.dumps(e, ensure_ascii=False) + "\n")
-EOF
+here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
+xml() { python3 -I "$here/kp-xml" "$@"; }
 
 case $cmd in
   list)
-    kp export -f csv "$db" | python3 -I -c "$LIST_PY"
+    kp export -f xml "$db" | xml list
     status=("${PIPESTATUS[@]}")
     ((status[0] == 0)) || report_error
     ((status[1] == 0)) || fail 1 "Couldn't parse the database export"
     ;;
 
   copy)
-    entry=${KP_ENTRY:-}
-    [[ -n $entry ]] || fail 1 "No entry given"
+    [[ -n ${KP_UUID:-} ]] || fail 1 "No entry given"
     case $attr in
-      password) value=$(kp show -s -a password "$db" "$entry") || report_error ;;
-      username) value=$(kp show -a username "$db" "$entry") || report_error ;;
-      url) value=$(kp show -a url "$db" "$entry") || report_error ;;
-      totp) value=$(kp show -t "$db" "$entry") || report_error ;;
+      password | username | url | totp) ;;
       *) fail 1 "Unknown attribute: $attr" ;;
     esac
-    [[ -n $value ]] || fail 5 "That field is empty"
+    # Entries are looked up by UUID in the export, so same-named entries
+    # in one group each copy their own value.
+    # PIPESTATUS doesn't survive $(...), so fold both statuses into the
+    # subshell's exit code: 100 = keepassxc-cli failed.
+    value=$(
+      kp export -f xml "$db" | xml get "$attr"
+      exit $((PIPESTATUS[0] ? 100 : PIPESTATUS[1]))
+    )
+    status=$?
+    ((status == 100)) && report_error
+    ((status == 0)) || exit "$status"
 
     # --sensitive sets x-kde-passwordManagerHint, which Omarchy's clipboard
     # history (and other managers) skip.

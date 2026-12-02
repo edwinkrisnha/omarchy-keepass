@@ -39,6 +39,7 @@ Item {
 
   readonly property int maxShown: 100
   readonly property string helperPath: decodeURIComponent(String(Qt.resolvedUrl("kp-helper")).replace(/^file:\/\//, ""))
+  readonly property string pickerPath: decodeURIComponent(String(Qt.resolvedUrl("pick-database")).replace(/^file:\/\//, ""))
   readonly property string stateFile: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/omarchy-keepass/database"
   readonly property string databaseName: {
     var p = root.databasePath.replace(/\/+$/, "")
@@ -142,6 +143,27 @@ Item {
     if (exitCode === 124) return strings.t("error.timeout")
     if (exitCode === 127 || detail.indexOf("keepassxc-cli: command not found") !== -1) return strings.t("error.missingCli")
     return strings.t("error.generic").arg(detail || ("exit " + exitCode))
+  }
+
+  // ── Database picker ──────────────────────────────────────────────────
+  // The panel holds keyboard focus, so it steps aside while the portal's
+  // file chooser is up and comes back when it closes.
+  function pickDatabase() {
+    if (pickProc.running || root.busy || root.unlocked) return
+    root.errorText = ""
+    root.close()
+    pickProc.environment = ({ KP_DB: root.databasePath })
+    pickProc.running = true
+  }
+
+  function finishPick(exitCode) {
+    var picked = String(pickOut.text || "").trim().split("\n")[0].slice(0, 4096)
+    if (exitCode === 0 && picked !== "") {
+      root.databasePath = picked
+    } else if (exitCode === 2) {
+      root.errorText = strings.t("error.picker")
+    }
+    root.open()
   }
 
   // ── Unlock / reload / lock ───────────────────────────────────────────
@@ -293,6 +315,13 @@ Item {
   }
 
   Process {
+    id: pickProc
+    command: ["/usr/bin/python3", "-I", root.pickerPath]
+    stdout: StdioCollector { id: pickOut }
+    onExited: function(exitCode) { root.finishPick(exitCode) }
+  }
+
+  Process {
     id: rememberProc
     command: ["/usr/bin/bash", root.helperPath, "remember"]
   }
@@ -384,16 +413,44 @@ Item {
           width: parent.width
           spacing: Style.space(8)
 
+          // Read-only: a click (or Enter/Space) opens the file chooser.
           TextField {
             id: databaseField
             width: parent.width
+            readOnly: true
             text: root.databasePath
             placeholderText: strings.t("field.database")
             enabled: !root.busy
-            onTextEdited: root.databasePath = text
-            Keys.onReturnPressed: passwordField.forceActiveFocus()
-            Keys.onEnterPressed: passwordField.forceActiveFocus()
+            rightPadding: horizontalPadding + folderGlyph.width + Style.space(8)
+            Keys.onReturnPressed: root.pickDatabase()
+            Keys.onEnterPressed: root.pickDatabase()
+            Keys.onSpacePressed: root.pickDatabase()
             Keys.onEscapePressed: root.close()
+
+            Text {
+              id: folderGlyph
+              textFormat: Text.PlainText
+              text: ""
+              color: Util.alpha(root.foreground, 0.7)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              anchors.right: parent.right
+              anchors.rightMargin: Style.space(8)
+              anchors.verticalCenter: parent.verticalCenter
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.pickDatabase()
+            }
+
+            PanelToolTip {
+              visible: databaseHover.hovered && root.databasePath !== ""
+              text: strings.t("field.databaseTooltip")
+              fontFamily: root.fontFamily
+            }
+            HoverHandler { id: databaseHover }
           }
 
           PlainText {

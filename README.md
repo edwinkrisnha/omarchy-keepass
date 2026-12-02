@@ -5,7 +5,8 @@ A bar widget for Omarchy that unlocks a KeePass (`.kdbx`) database, lets you sea
 ## Requirements
 
 - `keepassxc-cli`, from the `keepassxc` package (`omarchy pkg add keepassxc`)
-- `python3`, used to parse the database export
+- `python3` with PyGObject (`python-gobject`), used to parse the database export and to open the file chooser
+- `xdg-desktop-portal` with a file chooser backend, such as `xdg-desktop-portal-gtk`; Omarchy ships both
 - `wl-clipboard` and `notify-send`, which Omarchy ships
 
 ## Install
@@ -26,7 +27,7 @@ The shell's hot reload doesn't follow symlinks. After editing `BarWidget.qml`, r
 
 ## Usage
 
-Click the lock icon in the bar. If you haven't set a database in `shell.json`, enter its path, then your master password, and press Enter. The plugin remembers the last database you opened in `~/.local/state/omarchy-keepass/database`.
+Click the lock icon in the bar. If you haven't set a database in `shell.json`, click the path field (or press Enter on it) to choose your `.kdbx` file in the system file chooser. Then enter your master password and press Enter. The plugin remembers the last database you opened in `~/.local/state/omarchy-keepass/database`.
 
 Once the database is unlocked, the icon shows an open lock with an accent dot. Type to search: each word must match the title, username, URL, or group.
 

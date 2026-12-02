@@ -1,0 +1,103 @@
+# KeePass
+
+A bar widget for Omarchy that unlocks a KeePass (`.kdbx`) database, lets you search its entries, and copies usernames, passwords, and TOTP codes to the clipboard. It runs `keepassxc-cli` under the hood, so it reads the same databases as KeePassXC.
+
+## Requirements
+
+- `keepassxc-cli`, from the `keepassxc` package (`omarchy pkg add keepassxc`)
+- `python3`, used to parse the database export
+- `wl-clipboard` and `notify-send`, which Omarchy ships
+
+## Install
+
+```sh
+omarchy plugin add https://github.com/edwinkrisnha/omarchy-keepass.git --enable
+```
+
+For local development, symlink the checkout instead:
+
+```sh
+ln -s ~/source/omarchy/omarchy-keepass ~/.config/omarchy/plugins/edwin.keepass
+omarchy-shell shell rescanPlugins
+omarchy plugin enable edwin.keepass --section right
+```
+
+The shell's hot reload doesn't follow symlinks. After editing `BarWidget.qml`, run `omarchy restart shell`.
+
+## Usage
+
+Click the lock icon in the bar. If you haven't set a database in `shell.json`, enter its path, then your master password, and press Enter. The plugin remembers the last database you opened in `~/.local/state/omarchy-keepass/database`.
+
+Once the database is unlocked, the icon shows an open lock with an accent dot. Type to search: each word must match the title, username, URL, or group.
+
+| Key | Action |
+|---|---|
+| Enter or click | Copy password |
+| Shift+Enter | Copy username |
+| Ctrl+T | Copy TOTP code |
+| Ctrl+O | Open the URL (http/https only; other URLs are copied) |
+| Up/Down, Ctrl+J/K, Ctrl+N/P | Move the selection |
+| Ctrl+L | Lock |
+| Esc | Close |
+
+Each row also has buttons for these actions.
+
+### Hotkey and IPC
+
+```sh
+omarchy-shell edwin.keepass toggle   # also: open, close, lock
+```
+
+To bind it, add a line like this to `~/.config/hypr/bindings.lua`:
+
+```lua
+o.bind("SUPER + SHIFT + K", "KeePass", "omarchy-shell edwin.keepass toggle")
+```
+
+## Configuration
+
+Set optional keys on the widget's entry in `~/.config/omarchy/shell.json`:
+
+```json
+{
+  "id": "edwin.keepass",
+  "database": "~/Documents/Passwords.kdbx",
+  "keyFile": "~/Documents/Passwords.keyx",
+  "autoLockMinutes": 10,
+  "clipboardSeconds": 20,
+  "closeOnCopy": true
+}
+```
+
+You can also set them from the command line, for example `omarchy bar set edwin.keepass database ~/Documents/Passwords.kdbx`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `database` | last used | Path to the `.kdbx` file. When set, it pre-fills the path field. |
+| `keyFile` | none | Key file, if the database uses one. If you leave the master password empty, the plugin unlocks with the key file alone. |
+| `autoLockMinutes` | `10` | Minutes without activity before the database locks. Set `0` to turn auto-lock off. |
+| `clipboardSeconds` | `20` | Seconds before a copied password or TOTP code is cleared. The clipboard is cleared only if it still holds that value. Set `0` to keep it. |
+| `closeOnCopy` | `true` | Close the panel after you copy something or open a URL. |
+
+## Security notes
+
+- While the database is unlocked, the shell process holds the master password in memory. Locking, auto-lock, or a failed reload clears it. Every action reopens the database with `keepassxc-cli`, which runs the key derivation function again. With strong KDF settings, each copy can take about a second.
+- The master password goes to `keepassxc-cli` on stdin and to the helper script through an environment variable, so it never appears in process arguments (`ps`).
+- When the database opens, `kp-helper` turns the CSV export into entry metadata: title, username, URL, group, and whether the entry has TOTP. Passwords, notes, and TOTP seeds never reach the shell. They're fetched one at a time when you copy them.
+- Copied secrets are marked with `wl-copy --sensitive`. Omarchy's clipboard history and other managers that respect that hint don't record them.
+- The widget displays all database text as plain text, and notification bodies are markup-escaped.
+- The panel is read-only: it can't add, edit, or delete entries. Use KeePassXC for that.
+
+## Limitations
+
+- `keepassxc-cli` finds entries by `group/title` path. Entries whose title contains `/` can't be copied from the panel and show a ⚠ icon. If two entries in the same group share a title, copying uses the first one.
+- Entries in the Recycle Bin are hidden.
+- YubiKey challenge-response isn't supported.
+- Each monitor's bar has its own panel and its own lock state. `omarchy-shell edwin.keepass lock` locks all of them.
+
+## Removal
+
+```sh
+omarchy plugin remove edwin.keepass
+rm -rf ~/.local/state/omarchy-keepass
+```

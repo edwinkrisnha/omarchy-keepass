@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "edwin.keepass",
+  "name": "KeePass",
+  "version": "1.0.0",
+  "author": "Edwin Krisnha",
+  "license": "MIT",
+  "description": "Unlock a KeePass (.kdbx) database from the bar, search entries, and copy usernames, passwords, and TOTP codes",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "KeePass",
+    "description": "Search a KeePass database and copy credentials",
+    "category": "Utilities",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

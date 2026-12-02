@@ -76,7 +76,9 @@ o.bind("SUPER + SHIFT + K", "KeePass", "omarchy-shell edwin.keepass toggle")
 
 ## Configuration
 
-Set optional keys on the widget's entry in `~/.config/omarchy/shell.json`:
+Click the gear button in the panel header to change these settings. Changes save right away. Changing the default database while one is unlocked locks it first.
+
+You can also set them yourself on the widget's entry in `~/.config/omarchy/shell.json`:
 
 ```json
 {
@@ -85,7 +87,8 @@ Set optional keys on the widget's entry in `~/.config/omarchy/shell.json`:
   "keyFile": "~/Documents/Passwords.keyx",
   "autoLockMinutes": 10,
   "clipboardSeconds": 20,
-  "closeOnCopy": true
+  "closeOnCopy": true,
+  "lockWithScreen": true
 }
 ```
 
@@ -98,6 +101,7 @@ You can also set them from the command line, for example `omarchy bar set edwin.
 | `autoLockMinutes` | `10` | Minutes without activity before the database locks. Set `0` to turn auto-lock off. |
 | `clipboardSeconds` | `20` | Seconds before a copied password or TOTP code is cleared. The clipboard is cleared only if it still holds that value. Set `0` to keep it. |
 | `closeOnCopy` | `true` | Close the panel after you copy something or open a URL. |
+| `lockWithScreen` | `true` | Lock the database when the screensaver starts or the screen locks (including before suspend). |
 
 ## Security notes
 

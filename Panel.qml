@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
@@ -22,7 +23,23 @@ Item {
   readonly property string keyFile: String(setting("keyFile", ""))
   readonly property int autoLockMinutes: Math.max(0, Number(setting("autoLockMinutes", 10)) || 0)
   readonly property int clipboardSeconds: Math.max(0, Number(setting("clipboardSeconds", 20)) || 0)
-  readonly property bool closeOnCopy: setting("closeOnCopy", true) === true
+  // `omarchy bar set` stores plain values as strings, so "true"/"false"
+  // count too.
+  function settingBool(name, fallback) {
+    var v = setting(name, fallback)
+    return v === true || v === "true"
+  }
+  readonly property bool closeOnCopy: settingBool("closeOnCopy", true)
+  readonly property bool lockWithScreen: settingBool("lockWithScreen", true)
+
+  // Saves one setting into this widget's shell.json entry, in-process (what
+  // `omarchy bar set` does). The bar pushes the new value back through
+  // host.settings without rebuilding the widget, so the lock state survives.
+  function saveSetting(key, value) {
+    var result = IpcRegistry.call("shell", "setBarWidget", ["edwin.keepass", key, JSON.stringify(value), "{}"])
+    if (!result.ran || result.output !== "ok")
+      root.errorText = strings.t("settings.saveError").arg(result.ran ? result.output : "shell")
+  }
 
   // ── State ────────────────────────────────────────────────────────────
   property string databasePath: ""
@@ -46,7 +63,8 @@ Item {
   property var detailData: null
   property string detailError: ""
   property string revealedPassword: ""
-  readonly property bool showingDetails: unlocked && detailEntry !== null
+  readonly property bool showingDetails: unlocked && detailEntry !== null && !showingSettings
+  property bool showingSettings: false
 
   readonly property int maxResults: 500
   readonly property int rowHeight: Style.space(30)
@@ -179,7 +197,15 @@ Item {
 
   function close() {
     root.opened = false
+    root.showingSettings = false
     root.closeDetails()
+  }
+
+  function toggleSettings() {
+    root.touch()
+    root.errorText = ""
+    root.showingSettings = !root.showingSettings
+    Qt.callLater(root.focusInput)
   }
 
   function toggle() {
@@ -189,7 +215,8 @@ Item {
 
   function focusInput() {
     if (!root.opened) return
-    if (root.showingDetails) detailKeys.forceActiveFocus()
+    if (root.showingSettings) settingsKeys.forceActiveFocus()
+    else if (root.showingDetails) detailKeys.forceActiveFocus()
     else if (root.unlocked) filterField.forceActiveFocus()
     else if (root.databasePath === "") databaseField.forceActiveFocus()
     else passwordField.forceActiveFocus()
@@ -406,22 +433,48 @@ Item {
   // ── Database picker ──────────────────────────────────────────────────
   // The panel holds keyboard focus, so it steps aside while the portal's
   // file chooser is up and comes back when it closes.
-  function pickDatabase() {
-    if (pickProc.running || root.busy || root.unlocked) return
+  // target: "unlock" (the unlock form's path), "database" or "keyFile"
+  // (the settings view, which saves the choice).
+  property string pickTarget: "unlock"
+
+  function pickDatabase(target) {
+    target = target || "unlock"
+    if (pickProc.running || root.busy) return
+    if (target === "unlock" && root.unlocked) return
     root.errorText = ""
-    root.close()
-    pickProc.environment = ({ KP_DB: root.databasePath })
+    root.pickTarget = target
+    // Hide without leaving the settings view, so it's still there after.
+    root.opened = false
+    pickProc.environment = ({
+      KP_DB: target === "keyFile" ? root.keyFile : root.databasePath,
+      KP_PICK_KIND: target === "keyFile" ? "keyfile" : "database"
+    })
     pickProc.running = true
   }
 
   function finishPick(exitCode) {
     var picked = String(pickOut.text || "").trim().split("\n")[0].slice(0, 4096)
     if (exitCode === 0 && picked !== "") {
-      root.databasePath = picked
+      if (root.pickTarget === "keyFile") {
+        root.saveSetting("keyFile", picked)
+      } else if (root.pickTarget === "database") {
+        root.setDefaultDatabase(picked)
+      } else {
+        root.databasePath = picked
+      }
     } else if (exitCode === 2) {
       root.errorText = strings.t("error.picker")
     }
-    root.open()
+    root.opened = true
+    root.touch()
+    Qt.callLater(root.focusInput)
+  }
+
+  // A different database can't stay unlocked under the old password.
+  function setDefaultDatabase(path) {
+    if (root.unlocked && path !== root.databasePath) root.lock()
+    root.saveSetting("database", path)
+    if (path !== "" && !root.unlocked) root.databasePath = path
   }
 
   // ── Unlock / reload / lock ───────────────────────────────────────────
@@ -608,6 +661,35 @@ Item {
     command: ["/usr/bin/bash", root.helperPath, "remember"]
   }
 
+  // ── Lock along with the desktop ──────────────────────────────────────
+  // The screensaver is a terminal window with this class; Hyprland reports
+  // it opening ("openwindow>>ADDRESS,WORKSPACE,CLASS,TITLE").
+  readonly property string screensaverClass: "org.omarchy.screensaver"
+
+  Connections {
+    target: Hyprland
+    enabled: root.unlocked && root.lockWithScreen
+    function onRawEvent(event) {
+      if (String(event && event.name) !== "openwindow") return
+      var parts = String(event.data || "").split(",")
+      if (parts.length > 2 && parts[2] === root.screensaverClass) root.lock()
+    }
+  }
+
+  // The lock screen raises no event, so ask the shell's lock service (the
+  // same call as `omarchy-shell lock isLocked`, made in-process) while the
+  // database is unlocked. This also catches suspend, which Omarchy locks
+  // the screen for first.
+  Timer {
+    interval: 2000
+    repeat: true
+    running: root.unlocked && root.lockWithScreen
+    onTriggered: {
+      var result = IpcRegistry.call("lock", "isLocked", [])
+      if (result.ran && result.output === "true") root.lock()
+    }
+  }
+
   Timer {
     id: autoLockTimer
     interval: Math.max(1, root.autoLockMinutes) * 60000
@@ -622,6 +704,51 @@ Item {
     color: root.foreground
     font.family: root.fontFamily
     font.pixelSize: Style.font.body
+  }
+
+  // One settings line: label and a short description on the left, the
+  // control (children) on the right.
+  component SettingRow: Item {
+    id: settingRow
+    property string label: ""
+    property string description: ""
+    property int descriptionElide: Text.ElideRight
+    default property alias control: settingControl.data
+
+    width: parent ? parent.width : 0
+    implicitHeight: Math.max(settingText.implicitHeight, settingControl.implicitHeight) + Style.space(10)
+
+    Column {
+      id: settingText
+      anchors.left: parent.left
+      anchors.leftMargin: Style.space(4)
+      anchors.right: settingControl.left
+      anchors.rightMargin: Style.space(10)
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.space(1)
+
+      PlainText {
+        width: parent.width
+        text: settingRow.label
+        font.pixelSize: Style.font.subtitle
+        elide: Text.ElideRight
+      }
+      PlainText {
+        width: parent.width
+        visible: text !== ""
+        text: settingRow.description
+        color: root.muted
+        font.pixelSize: Style.font.caption
+        elide: settingRow.descriptionElide
+      }
+    }
+
+    Row {
+      id: settingControl
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.space(2)
+    }
   }
 
   // One "Label  value  [buttons]" line of the details view. Children
@@ -684,7 +811,8 @@ Item {
     owner: root.host || root
     bar: root.bar
     open: root.opened
-    focusTarget: root.showingDetails ? detailKeys : (root.unlocked ? filterField : passwordField)
+    focusTarget: root.showingSettings ? settingsKeys
+      : root.showingDetails ? detailKeys : (root.unlocked ? filterField : passwordField)
     contentWidth: popupPanel.fittedContentWidth(Style.space(480))
     contentHeight: popupPanel.fittedContentHeight(column.implicitHeight, Style.space(640))
 
@@ -713,11 +841,10 @@ Item {
         }
         trailingControl: Component {
           Row {
-            visible: root.unlocked
             spacing: Style.space(2)
 
             PanelActionButton {
-              visible: !root.searching && Object.keys(root.tree.groups).length > 0
+              visible: root.unlocked && !root.showingSettings && !root.showingDetails && !root.searching && Object.keys(root.tree.groups).length > 0
               iconText: root.allExpanded ? "" : ""
               tooltipText: root.allExpanded ? strings.t("action.collapseAll") : strings.t("action.expandAll")
               foreground: root.foreground
@@ -727,6 +854,7 @@ Item {
             PanelActionButton {
               iconText: ""
               tooltipText: strings.t("action.refresh")
+              visible: root.unlocked && !root.showingSettings
               foreground: root.foreground
               enabled: !root.busy
               onClicked: { root.touch(); root.loadEntries() }
@@ -735,9 +863,17 @@ Item {
             PanelActionButton {
               iconText: ""
               tooltipText: strings.t("action.lock")
+              visible: root.unlocked
               foreground: root.foreground
               hoverColor: Color.urgent
               onClicked: root.lock()
+            }
+
+            PanelActionButton {
+              iconText: root.showingSettings ? "\uf00d" : "\uf013"
+              tooltipText: root.showingSettings ? strings.t("settings.close") : strings.t("settings.open")
+              foreground: root.foreground
+              onClicked: root.toggleSettings()
             }
           }
         }
@@ -745,7 +881,7 @@ Item {
 
       // ── Locked: unlock form ──
       Column {
-        visible: !root.unlocked
+        visible: !root.unlocked && !root.showingSettings
         width: parent.width
         spacing: Style.space(8)
 
@@ -837,7 +973,7 @@ Item {
       // ── Unlocked: search + tree/results ──
       TextField {
         id: filterField
-        visible: root.unlocked && !root.showingDetails
+        visible: root.unlocked && !root.showingDetails && !root.showingSettings
         width: parent.width
         text: root.filterText
         placeholderText: strings.t("field.filter")
@@ -877,7 +1013,7 @@ Item {
       }
 
       PlainText {
-        visible: root.unlocked && !root.showingDetails && root.entries.length === 0 && !root.busy
+        visible: root.unlocked && !root.showingDetails && !root.showingSettings && root.entries.length === 0 && !root.busy
         width: parent.width
         topPadding: Style.space(16)
         bottomPadding: Style.space(16)
@@ -887,7 +1023,7 @@ Item {
       }
 
       PlainText {
-        visible: root.unlocked && !root.showingDetails && root.searching && root.searchRows.length === 0
+        visible: root.unlocked && !root.showingDetails && !root.showingSettings && root.searching && root.searchRows.length === 0
         width: parent.width
         topPadding: Style.space(16)
         bottomPadding: Style.space(16)
@@ -898,7 +1034,7 @@ Item {
       }
 
       PlainText {
-        visible: root.unlocked && !root.showingDetails && root.searching && root.searchRows.length > 0
+        visible: root.unlocked && !root.showingDetails && !root.showingSettings && root.searching && root.searchRows.length > 0
         width: parent.width
         text: root.searchRows.length > root.maxResults
           ? strings.tn("results.capped", root.searchRows.length).arg(Commons.I18n.formatNumber(root.maxResults)).arg(Commons.I18n.formatNumber(root.searchRows.length))
@@ -909,7 +1045,7 @@ Item {
 
       ListView {
         id: entryList
-        visible: root.unlocked && !root.showingDetails && root.rows.length > 0
+        visible: root.unlocked && !root.showingDetails && !root.showingSettings && root.rows.length > 0
         width: parent.width
         height: Math.min(root.rows.length * root.rowHeight, Style.space(440))
         clip: true
@@ -917,6 +1053,151 @@ Item {
         model: root.unlocked ? root.rows : []
         delegate: rowDelegate
         cacheBuffer: root.rowHeight * 10
+      }
+
+      // ── Settings view ──
+      Column {
+        id: settingsView
+        visible: root.showingSettings
+        width: parent.width
+        spacing: Style.space(4)
+
+        Keys.onEscapePressed: root.toggleSettings()
+
+        Item {
+          id: settingsKeys
+          width: 0
+          height: 0
+          Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_Escape || event.key === Qt.Key_Backspace) {
+              root.toggleSettings()
+              event.accepted = true
+            }
+          }
+        }
+
+        PanelSectionHeader {
+          width: parent.width
+          text: strings.t("settings.section.database")
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+        }
+
+        SettingRow {
+          label: strings.t("settings.database")
+          description: root.configuredDatabase !== "" ? root.configuredDatabase : strings.t("settings.databaseUnset")
+          descriptionElide: Text.ElideMiddle
+
+          PanelActionButton {
+            iconText: ""
+            tooltipText: strings.t("settings.choose")
+            foreground: root.foreground
+            enabled: !pickProc.running
+            onClicked: root.pickDatabase("database")
+          }
+          PanelActionButton {
+            visible: root.configuredDatabase !== ""
+            iconText: ""
+            tooltipText: strings.t("settings.clear")
+            foreground: root.foreground
+            onClicked: root.setDefaultDatabase("")
+          }
+        }
+
+        SettingRow {
+          label: strings.t("settings.keyFile")
+          description: root.keyFile !== "" ? root.keyFile : strings.t("settings.keyFileUnset")
+          descriptionElide: Text.ElideMiddle
+
+          PanelActionButton {
+            iconText: ""
+            tooltipText: strings.t("settings.choose")
+            foreground: root.foreground
+            enabled: !pickProc.running
+            onClicked: root.pickDatabase("keyFile")
+          }
+          PanelActionButton {
+            visible: root.keyFile !== ""
+            iconText: ""
+            tooltipText: strings.t("settings.clear")
+            foreground: root.foreground
+            onClicked: root.saveSetting("keyFile", "")
+          }
+        }
+
+        PanelSectionHeader {
+          width: parent.width
+          text: strings.t("settings.section.security")
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+        }
+
+        SettingRow {
+          label: strings.t("settings.autoLock")
+          description: root.autoLockMinutes === 0 ? strings.t("settings.autoLockOff") : strings.t("settings.autoLockHint")
+
+          NumberField {
+            from: 0
+            to: 1440
+            value: root.autoLockMinutes
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            onModified: function(v) { root.saveSetting("autoLockMinutes", v) }
+          }
+        }
+
+        SettingRow {
+          label: strings.t("settings.clipboard")
+          description: root.clipboardSeconds === 0 ? strings.t("settings.clipboardOff") : strings.t("settings.clipboardHint")
+
+          NumberField {
+            from: 0
+            to: 600
+            stepSize: 5
+            value: root.clipboardSeconds
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            onModified: function(v) { root.saveSetting("clipboardSeconds", v) }
+          }
+        }
+
+        SettingRow {
+          label: strings.t("settings.lockWithScreen")
+          description: strings.t("settings.lockWithScreenHint")
+
+          ToggleSwitch {
+            checked: root.lockWithScreen
+            foreground: root.foreground
+            onToggled: root.saveSetting("lockWithScreen", !root.lockWithScreen)
+          }
+        }
+
+        PanelSectionHeader {
+          width: parent.width
+          text: strings.t("settings.section.behavior")
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+        }
+
+        SettingRow {
+          label: strings.t("settings.closeOnCopy")
+          description: strings.t("settings.closeOnCopyHint")
+
+          ToggleSwitch {
+            checked: root.closeOnCopy
+            foreground: root.foreground
+            onToggled: root.saveSetting("closeOnCopy", !root.closeOnCopy)
+          }
+        }
+
+        PlainText {
+          width: parent.width
+          topPadding: Style.space(6)
+          wrapMode: Text.WordWrap
+          text: strings.t("settings.footer")
+          color: root.muted
+          font.pixelSize: Style.font.caption
+        }
       }
 
       // ── Details view ──
@@ -1179,7 +1460,7 @@ Item {
       }
 
       PlainText {
-        visible: root.unlocked && root.entries.length > 0
+        visible: root.unlocked && !root.showingSettings && root.entries.length > 0
         width: parent.width
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.WordWrap

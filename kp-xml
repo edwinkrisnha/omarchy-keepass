@@ -16,11 +16,15 @@
                      plus any of title, username, password, url, notes.
                      Fields left out stay as they are. {"mode": "recycle",
                      "uuid"} moves the entry into the Recycle Bin instead.
-  kp-xml delete-plan How the $KP_UUID entry can be deleted (see
-                     delete_plan), as JSON.
+                     Groups: {"mode": "group-add", "parent", "uuid" (new),
+                     "name"}, {"mode": "group-rename", "uuid", "name"},
+                     {"mode": "group-recycle", "uuid"}.
+  kp-xml delete-plan How the $KP_UUID entry (or group, with
+                     KP_KIND=group) can be deleted, as JSON.
 
-`list` also prints one {"kind": "group", "uuid", "path"} line per group
-(the root group has path ""), so empty groups can be chosen too.
+`list` also prints one {"kind": "group", "uuid", "path", "delete",
+"permanent"} line per group (the root group has path ""), so empty groups
+can be chosen too, and the panel knows how each would be deleted.
 
 Entries are addressed by UUID, so entries with the same title in the same
 group (or a "/" in the title) are handled correctly.
@@ -171,14 +175,17 @@ def totp(fields):
 
 
 def cmd_list():
-    _, top, skip = parse()
+    doc, top, skip = parse()
     for count, (path, group) in enumerate(walk_groups(top, [], skip)):
         if count >= MAX_ENTRIES:
             break
+        plan = group_delete_plan(doc, top, skip, group)
         sys.stdout.write(json.dumps({
             "kind": "group",
             "uuid": group.findtext("UUID") or "",
             "path": "/".join(path)[:MAX_LEN],
+            "delete": plan["method"],
+            "permanent": plan["permanent"],
         }, ensure_ascii=False) + "\n")
     for count, (path, entry) in enumerate(walk(top, [], skip)):
         if count >= MAX_ENTRIES:
@@ -260,8 +267,70 @@ def delete_plan(root, top, skip, entry):
     return {"method": "refuse", "permanent": False, "path": ""}
 
 
+def recycle_bin(root, top, skip):
+    """The Recycle Bin group, if it's enabled and exists."""
+    meta = root.find("Meta")
+    enabled = meta is not None and (meta.findtext("RecycleBinEnabled") or "").lower() == "true"
+    if not enabled or not skip or skip == NO_UUID:
+        return None
+    for _, g in walk_groups(top, [], None):
+        if g.findtext("UUID") == skip:
+            return g
+    return None
+
+
+def group_delete_plan(root, top, skip, group):
+    """Like delete_plan, for a group (and everything in it); the method's
+    rm means `keepassxc-cli rmdir`. The root group can't be deleted."""
+    if group is top:
+        return {"method": "refuse", "permanent": False, "path": ""}
+    meta = root.find("Meta")
+    enabled = meta is not None and (meta.findtext("RecycleBinEnabled") or "").lower() == "true"
+    if recycle_bin(root, top, skip) is not None:
+        return {"method": "recycle", "permanent": False, "path": ""}
+    counts, path = {}, None
+    for group_path, g in walk_groups(top, [], skip):
+        key = "/" + "/".join(group_path)
+        counts[key] = counts.get(key, 0) + 1
+        if g is group and all(n and "/" not in n for n in group_path):
+            path = key
+    if path is not None and counts.get(path) == 1:
+        return {"method": "rm", "permanent": not enabled, "path": path}
+    return {"method": "refuse", "permanent": False, "path": ""}
+
+
+def find_group(top, skip, want):
+    for _, g in walk_groups(top, [], skip):
+        if g.findtext("UUID") == want:
+            return g
+    return None
+
+
+def check_group_name(name, parent, exclude=None):
+    """Error message for an unusable group name, or "". Names can't hold
+    "/", which keepassxc-cli and the panel use to separate groups, or
+    repeat a sibling's name, which would make paths ambiguous."""
+    if not isinstance(name, str) or not name.strip():
+        return "The group name can't be empty"
+    if len(name) > 255:
+        return "The group name is too long"
+    if "/" in name:
+        return "Group names can't contain \"/\""
+    for sibling in parent.findall("Group"):
+        if sibling is not exclude and (sibling.findtext("Name") or "") == name:
+            return f"There's already a group called \"{name}\" there"
+    return ""
+
+
 def cmd_delete_plan():
     root, top, skip = parse()
+    if os.environ.get("KP_KIND") == "group":
+        group = find_group(top, skip, os.environ.get("KP_UUID", ""))
+        if group is None:
+            print("Group not found (was it moved or deleted?)", file=sys.stderr)
+            return 5
+        sys.stdout.write(json.dumps(group_delete_plan(root, top, skip, group)) + "\n")
+        return 0
     entry = find_entry([e for _, e in walk(top, [], skip)], os.environ.get("KP_UUID", ""))
     if entry is None:
         print("Entry not found (was it moved or deleted?)", file=sys.stderr)
@@ -323,13 +392,74 @@ def set_string(entry, key, value, protect=False):
         v.set("ProtectInMemory", "True")
 
 
+def apply_group(change, root, top, skip, now):
+    parents = {c: p for p in top.iter("Group") for c in p.findall("Group")}
+    mode = change["mode"]
+    if mode == "group-add":
+        parent = find_group(top, skip, str(change.get("parent", "")))
+        if parent is None:
+            print("Group not found", file=sys.stderr)
+            return 5
+        try:
+            if len(base64.b64decode(str(change.get("uuid", "")), validate=True)) != 16:
+                raise ValueError
+        except (ValueError, binascii.Error):
+            print("Invalid new group UUID", file=sys.stderr)
+            return 1
+        error = check_group_name(change.get("name"), parent)
+        if error:
+            print(error, file=sys.stderr)
+            return 1
+        group = ET.SubElement(parent, "Group")
+        ET.SubElement(group, "UUID").text = change["uuid"]
+        ET.SubElement(group, "Name").text = change["name"]
+        ET.SubElement(group, "Notes")
+        ET.SubElement(group, "IconID").text = "48"
+        times = ET.SubElement(group, "Times")
+        for tag in ("CreationTime", "LastModificationTime", "LastAccessTime", "ExpiryTime", "LocationChanged"):
+            ET.SubElement(times, tag).text = now
+        ET.SubElement(times, "Expires").text = "False"
+        ET.SubElement(times, "UsageCount").text = "0"
+        ET.SubElement(group, "IsExpanded").text = "True"
+    else:
+        group = find_group(top, skip, str(change.get("uuid", "")))
+        if group is None or group is top:
+            print("Group not found (was it moved or deleted?)" if group is None else "The top-level group can't be changed here", file=sys.stderr)
+            return 5
+        times = group.find("Times")
+        if times is None:
+            times = ET.SubElement(group, "Times")
+        if mode == "group-rename":
+            error = check_group_name(change.get("name"), parents[group], exclude=group)
+            if error:
+                print(error, file=sys.stderr)
+                return 1
+            group.find("Name").text = change["name"]
+            stamp = "LastModificationTime"
+        else:
+            bin_group = recycle_bin(root, top, skip)
+            if bin_group is None:
+                print("No Recycle Bin to move it to", file=sys.stderr)
+                return 5
+            parents[group].remove(group)
+            bin_group.append(group)
+            # As for entries: a newer LocationChanged makes the merge move it.
+            stamp = "LocationChanged"
+        node = times.find(stamp)
+        if node is None:
+            node = ET.SubElement(times, stamp)
+        node.text = now
+    sys.stdout.buffer.write(ET.tostring(root, encoding="utf-8", xml_declaration=True))
+    return 0
+
+
 def cmd_apply():
     try:
         change = json.loads(os.environ.get("KP_CHANGE", ""))
     except ValueError:
         print("Invalid change", file=sys.stderr)
         return 1
-    if not isinstance(change, dict) or change.get("mode") not in ("edit", "add", "recycle"):
+    if not isinstance(change, dict) or change.get("mode") not in ("edit", "add", "recycle", "group-add", "group-rename", "group-recycle"):
         print("Invalid change", file=sys.stderr)
         return 1
     for field, limit in FIELD_LIMITS.items():
@@ -342,6 +472,9 @@ def cmd_apply():
 
     root, top, skip = parse()
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    if change["mode"].startswith("group-"):
+        return apply_group(change, root, top, skip, now)
 
     if change["mode"] == "recycle":
         bin_group = None

@@ -48,7 +48,7 @@
     "one": "Showing %1 of %2 match — refine your search",
     "other": "Showing %1 of %2 matches — refine your search"
   },
-  "hint.tree": "Enter: password / open group · Tab or →: details · Shift+Enter: username · ←: fold · Ctrl+L: lock",
+  "hint.tree": "Enter: password / open group · Tab or →: details · ←: fold · F2: rename group · Del: delete group · Ctrl+L: lock",
   "hint.search": "Enter: password · Tab: details · Shift+Enter: username · Ctrl+O: URL · Esc: clear search",
   "attr.notes": "Notes",
   "details.back": "Back to list (Esc)",
@@ -121,5 +121,32 @@
   "delete.deleting": "Deleting…",
   "delete.failed": "Couldn't delete: %1",
   "notify.recycled": "Moved to Recycle Bin",
-  "notify.deleted": "Entry deleted"
+  "notify.deleted": "Entry deleted",
+  "group.addTopLevel": "New top-level group",
+  "group.addSubgroup": "New group inside",
+  "group.addEntryHere": "New entry in this group",
+  "group.renameButton": "Rename group (F2)",
+  "group.deleteButton": "Delete group (Del)",
+  "group.addTitle": "New group",
+  "group.renameTitle": "Rename group",
+  "group.inside": "Inside",
+  "group.renaming": "Group",
+  "group.name": "Name",
+  "group.namePlaceholder": "e.g. Banking",
+  "group.create": "Create",
+  "group.rename": "Rename",
+  "group.nameRequired": "Enter a name.",
+  "group.noSlash": "Group names can't contain “/”.",
+  "group.entries": {
+    "one": "%1 entry",
+    "other": "%1 entries"
+  },
+  "group.confirmRecycle": "Move group “%1” and everything in it (%2) to the Recycle Bin?",
+  "group.confirmPermanent": "Delete group “%1” and everything in it (%2) permanently? This database has the Recycle Bin turned off.",
+  "group.deleteRefuse": "This group can't be deleted safely here: another group has the same name and the database has no Recycle Bin yet. Delete it in KeePassXC.",
+  "notify.groupAdded": "Group created",
+  "notify.groupRenamed": "Group renamed",
+  "notify.groupRecycled": "Group moved to Recycle Bin",
+  "notify.groupDeleted": "Group deleted",
+  "hint.groupForm": "Enter: save · Esc: cancel"
 }

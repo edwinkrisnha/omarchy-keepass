@@ -14,10 +14,12 @@
 #                                  the details view's reveal toggle.
 #   kp-helper save                 Apply the change in $KP_CHANGE (see kp-xml
 #                                  apply) to the database. Prints the entry's
-#                                  UUID. Keeps a backup as <name>.old.kdbx.
+#                                  or group's UUID. Keeps a backup as <name>.old.kdbx.
 #   kp-helper delete               Move the $KP_UUID entry to the Recycle Bin
 #                                  (or delete it, if the bin is off). Prints
 #                                  "recycled" or "deleted".
+#   kp-helper delete-group         The same for the $KP_UUID group and all it
+#                                  holds.
 #   kp-helper generate             Print a new random password.
 #   kp-helper remember             Save $KP_DB as the last-used database.
 #
@@ -164,27 +166,28 @@ case $cmd in
   save)
     [[ -n ${KP_CHANGE:-} ]] || fail 1 "No change given"
     mode=$(python3 -I -c 'import json, os; print(json.loads(os.environ["KP_CHANGE"]).get("mode", ""))' 2>/dev/null)
-    if [[ $mode == add ]]; then
-      # The new entry's UUID is decided here so it can be reported back.
+    if [[ $mode == add || $mode == group-add ]]; then
+      # The new entry's/group's UUID is decided here so it can be reported back.
       new_uuid=$(python3 -I -c 'import base64, uuid; print(base64.b64encode(uuid.uuid4().bytes).decode())')
       KP_CHANGE=$(python3 -I -c 'import json, os, sys; c = json.loads(os.environ["KP_CHANGE"]); c["uuid"] = sys.argv[1]; print(json.dumps(c))' "$new_uuid")
       export KP_CHANGE
-    elif [[ $mode != edit ]]; then
+    elif [[ $mode != edit && $mode != group-rename ]]; then
       fail 1 "Invalid change"
     fi
 
     merge_change
 
-    if [[ $mode == add ]]; then
+    if [[ $mode == add || $mode == group-add ]]; then
       printf '%s\n' "$new_uuid"
     else
       python3 -I -c 'import json, os; print(json.loads(os.environ["KP_CHANGE"])["uuid"])'
     fi
     ;;
 
-  delete)
+  delete | delete-group)
     # Prints what happened: "recycled" or "deleted".
     [[ -n ${KP_UUID:-} ]] || fail 1 "No entry given"
+    [[ $cmd == delete-group ]] && export KP_KIND=group
     plan=$(
       kp export -f xml "$db" | xml delete-plan
       exit $((PIPESTATUS[0] ? 100 : PIPESTATUS[1]))
@@ -195,17 +198,26 @@ case $cmd in
     read -r method permanent path < <(python3 -I -c 'import json, sys; p = json.loads(sys.argv[1]); print(p["method"], int(p["permanent"]), p["path"])' "$plan")
     case $method in
       recycle)
-        KP_CHANGE=$(python3 -I -c 'import json, sys; print(json.dumps({"mode": "recycle", "uuid": sys.argv[1]}))' "$KP_UUID")
+        recycle_mode=recycle
+        [[ $cmd == delete-group ]] && recycle_mode=group-recycle
+        KP_CHANGE=$(python3 -I -c 'import json, sys; print(json.dumps({"mode": sys.argv[2], "uuid": sys.argv[1]}))' "$KP_UUID" "$recycle_mode")
         export KP_CHANGE
         merge_change
         echo recycled
         ;;
       rm)
         backup_database
-        kp rm "$db" "$path" >/dev/null || report_error
+        if [[ $cmd == delete-group ]]; then
+          kp rmdir "$db" "$path" >/dev/null || report_error
+        else
+          kp rm "$db" "$path" >/dev/null || report_error
+        fi
         ((permanent)) && echo deleted || echo recycled
         ;;
       *)
+        if [[ $cmd == delete-group ]]; then
+          fail 5 "This group can't be deleted safely here (top level, or its name is shared or contains \"/\"); delete it in KeePassXC"
+        fi
         fail 5 "This entry shares its title with another in the same group and the database has no Recycle Bin yet; delete it in KeePassXC"
         ;;
     esac
@@ -246,6 +258,6 @@ case $cmd in
     ;;
 
   *)
-    fail 1 "Usage: kp-helper list | details | reveal | save | delete | generate | copy <password|username|url|notes|totp|field> | remember"
+    fail 1 "Usage: kp-helper list | details | reveal | save | delete | delete-group | generate | copy <password|username|url|notes|totp|field> | remember"
     ;;
 esac

@@ -74,6 +74,12 @@ In an entry's details, press **Del** or click the trash button, then confirm. As
 
 When the Recycle Bin exists, the entry is moved there with the same export-and-merge as a save, matched by UUID. Otherwise the panel uses `keepassxc-cli rm`, which creates the Recycle Bin (or deletes for good when it's off). `rm` finds entries by `group/title`, so the panel only uses it when that path is unique. An entry that shares its title with another in the same group, in a database that has never had a Recycle Bin, has to be deleted in KeePassXC. Deletes keep the same `<name>.old.kdbx` backup as saves.
 
+### Groups
+
+Hover over or select a group in the tree to get its buttons: new entry in this group, new group inside it, rename (**F2**), and delete (**Del** while the search box is empty). The header has a button for a new top-level group. Empty groups show in the tree too.
+
+Group names can't contain `/` and can't repeat a sibling's name, because both would make group paths ambiguous. Renaming keeps everything inside the group. Deleting a group asks first, says how many entries it holds, and moves it with everything in it to the Recycle Bin. As with entries, the panel uses the UUID-based merge when the Recycle Bin exists, and `keepassxc-cli rmdir` on a unique path otherwise. The top-level group can't be renamed or deleted.
+
 If KeePassXC has the database open, it reloads the file after a save. If KeePassXC has unsaved changes, save them there first, or KeePassXC will ask you to merge.
 
 Notes, custom attributes, and a revealed password load only when you open an entry. They're cleared when you go back, close the panel, or lock. The header has expand-all/collapse-all, reload, and lock buttons.
@@ -126,7 +132,7 @@ You can also set them from the command line, for example `omarchy bar set edwin.
 - When the database opens, `kp-helper` and `kp-xml` turn the XML export into entry metadata: UUID, title, username, URL, group, and whether the entry has TOTP. Passwords, notes, and TOTP seeds don't reach the shell then; notes and unprotected custom attributes load only for an entry whose details you open, and a password only when you reveal it. When you copy one, the helper exports the database again and takes just that field from the entry with that UUID. TOTP codes are computed locally from the entry's `otp` URI or legacy `TOTP Seed`/`TOTP Settings`, including Steam codes.
 - Copied secrets are marked with `wl-copy --sensitive`. Omarchy's clipboard history and other managers that respect that hint don't record them.
 - The widget displays all database text as plain text, and notification bodies are markup-escaped.
-- The panel can't move entries between groups, empty or restore from the Recycle Bin, or edit custom attributes, TOTP settings, or attachments. Use KeePassXC for those.
+- The panel can't move entries or groups, empty or restore from the Recycle Bin, or edit custom attributes, TOTP settings, or attachments. Use KeePassXC for those.
 
 ## Limitations
 

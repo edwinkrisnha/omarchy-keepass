@@ -64,10 +64,10 @@ Item {
   property string detailError: ""
   property string revealedPassword: ""
   property bool confirmDelete: false
-  readonly property bool showingDetails: unlocked && detailEntry !== null && !showingSettings && !showingEditor
+  readonly property bool showingDetails: unlocked && detailEntry !== null && !showingSettings && !showingEditor && !showingGroupForm
   property bool showingSettings: false
   property bool showingEditor: false
-  readonly property bool showingList: unlocked && !showingSettings && !showingDetails && !showingEditor
+  readonly property bool showingList: unlocked && !showingSettings && !showingDetails && !showingEditor && !showingGroupForm
   // Every group (including empty ones) as {uuid, path}, for the editor.
   property var groups: []
   property var pendingGroups: []
@@ -110,6 +110,18 @@ Item {
         node.count++
       }
       node.entries.push(e)
+    }
+    // Groups with no entries come from the group list.
+    for (var g = 0; g < root.groups.length; g++) {
+      var gparts = root.groups[g].path === "" ? [] : root.groups[g].path.split("/")
+      var gnode = top
+      var gpath = ""
+      for (var k = 0; k < gparts.length; k++) {
+        gpath = gpath === "" ? gparts[k] : gpath + "/" + gparts[k]
+        if (!gnode.groups[gparts[k]])
+          gnode.groups[gparts[k]] = { name: gparts[k], path: gpath, groups: {}, entries: [], count: 0 }
+        gnode = gnode.groups[gparts[k]]
+      }
     }
     return top
   }
@@ -205,6 +217,8 @@ Item {
     root.opened = false
     root.showingSettings = false
     if (root.showingEditor) root.closeEditor()
+    root.showingGroupForm = false
+    root.confirmGroup = null
     root.closeDetails()
   }
 
@@ -224,6 +238,7 @@ Item {
     if (!root.opened) return
     if (root.showingSettings) settingsKeys.forceActiveFocus()
     else if (root.showingEditor) titleField.forceActiveFocus()
+    else if (root.showingGroupForm) groupNameField.forceActiveFocus()
     else if (root.showingDetails) detailKeys.forceActiveFocus()
     else if (root.unlocked) filterField.forceActiveFocus()
     else if (root.databasePath === "") databaseField.forceActiveFocus()
@@ -468,6 +483,163 @@ Item {
         root.editorShowPassword = true
       }
     }
+  }
+
+  // ── Groups: add / rename / delete ────────────────────────────────────
+  property bool showingGroupForm: false
+  property string groupFormMode: "add"      // "add" | "rename"
+  property string groupFormUuid: ""         // parent (add) or the group (rename)
+  property string groupFormPath: ""         // parent path (add) or the group's path (rename)
+  property string groupFormError: ""
+  property var confirmGroup: null           // group row awaiting delete confirmation
+  property string pendingSelectGroupPath: ""
+
+  function groupByPath(path) {
+    for (var i = 0; i < root.groups.length; i++)
+      if (root.groups[i].path === path) return root.groups[i]
+    return null
+  }
+
+  function parentOfPath(path) {
+    var i = path.lastIndexOf("/")
+    return i === -1 ? "" : path.slice(0, i)
+  }
+
+  function openGroupAdd(parentPath) {
+    var parent = root.groupByPath(parentPath || "")
+    if (!root.unlocked || !parent) return
+    root.touch()
+    root.confirmGroup = null
+    root.groupFormMode = "add"
+    root.groupFormUuid = parent.uuid
+    root.groupFormPath = parent.path
+    root.groupFormError = ""
+    groupNameField.text = ""
+    root.showingGroupForm = true
+    Qt.callLater(root.focusInput)
+  }
+
+  function openGroupRename(path) {
+    var g = root.groupByPath(path)
+    if (!root.unlocked || !g || g.path === "") return
+    root.touch()
+    root.confirmGroup = null
+    root.groupFormMode = "rename"
+    root.groupFormUuid = g.uuid
+    root.groupFormPath = g.path
+    root.groupFormError = ""
+    groupNameField.text = g.path.slice(g.path.lastIndexOf("/") + 1)
+    groupNameField.selectAll()
+    root.showingGroupForm = true
+    Qt.callLater(root.focusInput)
+  }
+
+  function closeGroupForm() {
+    root.showingGroupForm = false
+    root.groupFormError = ""
+    Qt.callLater(root.focusInput)
+  }
+
+  function saveGroupForm() {
+    if (groupSaveProc.running || !root.showingGroupForm) return
+    root.touch()
+    var name = groupNameField.text
+    if (name.trim() === "") { root.groupFormError = strings.t("group.nameRequired"); return }
+    if (name.indexOf("/") !== -1) { root.groupFormError = strings.t("group.noSlash"); return }
+    var change = root.groupFormMode === "add"
+      ? { mode: "group-add", parent: root.groupFormUuid, name: name }
+      : { mode: "group-rename", uuid: root.groupFormUuid, name: name }
+    if (root.groupFormMode === "rename" && name === root.groupFormPath.slice(root.groupFormPath.lastIndexOf("/") + 1)) {
+      root.closeGroupForm()
+      return
+    }
+    root.groupFormError = ""
+    groupSaveProc.environment = root.helperEnv({ KP_CHANGE: JSON.stringify(change) })
+    groupSaveProc.running = true
+  }
+
+  function finishGroupSave(exitCode) {
+    groupSaveProc.environment = ({})
+    if (exitCode !== 0) {
+      var detail = String(groupSaveErr.text || "").trim().split("\n")[0].slice(0, 300)
+      root.groupFormError = strings.t("editor.saveFailed").arg(
+        exitCode === 2 || exitCode === 3 || exitCode === 4 || exitCode === 124 ? root.errorFor(exitCode, groupSaveErr.text) : (detail || ("exit " + exitCode)))
+      return
+    }
+    var name = groupNameField.text
+    var next = {}
+    var k
+    if (root.groupFormMode === "add") {
+      var parentPath = root.groupFormPath
+      var newPath = parentPath === "" ? name : parentPath + "/" + name
+      for (k in root.expanded) next[k] = root.expanded[k]
+      if (parentPath !== "") next[parentPath] = true
+      root.pendingSelectGroupPath = newPath
+      root.notify(strings.t("notify.groupAdded"), newPath)
+    } else {
+      // Carry expanded state over to the renamed paths.
+      var oldPath = root.groupFormPath
+      var renamed = root.parentOfPath(oldPath) === "" ? name : root.parentOfPath(oldPath) + "/" + name
+      for (k in root.expanded) {
+        if (k === oldPath) next[renamed] = true
+        else if (k.indexOf(oldPath + "/") === 0) next[renamed + k.slice(oldPath.length)] = true
+        else next[k] = root.expanded[k]
+      }
+      root.pendingSelectGroupPath = renamed
+      root.notify(strings.t("notify.groupRenamed"), renamed)
+    }
+    root.expanded = next
+    root.closeGroupForm()
+    root.loadEntries()
+  }
+
+  function askDeleteGroup(path) {
+    var g = root.groupByPath(path)
+    if (!g || g.path === "" || groupDeleteProc.running) return
+    root.touch()
+    var node = root.tree
+    var parts = g.path.split("/")
+    for (var i = 0; i < parts.length && node; i++) node = node.groups[parts[i]]
+    root.confirmGroup = { uuid: g.uuid, path: g.path, method: g.deleteMethod, permanent: g.deletePermanent, count: node ? node.count : 0 }
+  }
+
+  function deleteGroup() {
+    var g = root.confirmGroup
+    if (!g || g.method === "refuse" || groupDeleteProc.running) return
+    root.touch()
+    groupDeleteProc.environment = root.helperEnv({ KP_UUID: g.uuid })
+    groupDeleteProc.running = true
+  }
+
+  function finishGroupDelete(exitCode) {
+    groupDeleteProc.environment = ({})
+    var g = root.confirmGroup
+    root.confirmGroup = null
+    if (exitCode !== 0) {
+      var detail = String(groupDeleteErr.text || "").trim().split("\n")[0].slice(0, 300)
+      root.errorText = strings.t("delete.failed").arg(
+        exitCode === 2 || exitCode === 3 || exitCode === 4 || exitCode === 124 ? root.errorFor(exitCode, groupDeleteErr.text) : (detail || ("exit " + exitCode)))
+      return
+    }
+    var result = String(groupDeleteOut.text || "").trim()
+    root.notify(result === "deleted" ? strings.t("notify.groupDeleted") : strings.t("notify.groupRecycled"), g ? g.path : "")
+    if (g) root.pendingSelectGroupPath = root.parentOfPath(g.path)
+    root.loadEntries()
+  }
+
+  Process {
+    id: groupSaveProc
+    command: ["/usr/bin/timeout", "120", "/usr/bin/bash", root.helperPath, "save"]
+    stderr: StdioCollector { id: groupSaveErr }
+    onExited: function(exitCode) { root.finishGroupSave(exitCode) }
+  }
+
+  Process {
+    id: groupDeleteProc
+    command: ["/usr/bin/timeout", "120", "/usr/bin/bash", root.helperPath, "delete-group"]
+    stdout: StdioCollector { id: groupDeleteOut }
+    stderr: StdioCollector { id: groupDeleteErr }
+    onExited: function(exitCode) { root.finishGroupDelete(exitCode) }
   }
 
   // ── Details view ─────────────────────────────────────────────────────
@@ -716,6 +888,12 @@ Item {
         rememberProc.environment = ({ KP_DB: root.databasePath })
         rememberProc.running = true
       }
+      if (root.pendingSelectGroupPath !== "") {
+        var wantedPath = root.pendingSelectGroupPath
+        root.pendingSelectGroupPath = ""
+        root.filterText = ""
+        root.selectGroup(wantedPath)
+      }
       if (root.pendingSelectUuid !== "") {
         var wanted = root.pendingSelectUuid
         root.pendingSelectUuid = ""
@@ -745,6 +923,8 @@ Item {
     root.groups = []
     root.expanded = ({})
     root.closeEditor()
+    root.showingGroupForm = false
+    root.confirmGroup = null
     root.closeDetails()
     root.filterText = ""
     root.errorText = ""
@@ -815,7 +995,12 @@ Item {
           var e = JSON.parse(data)
           if (e && e.kind === "group") {
             if (root.pendingGroups.length < 5000 && typeof e.uuid === "string")
-              root.pendingGroups.push({ uuid: e.uuid.slice(0, 64), path: String(e.path || "").slice(0, 300) })
+              root.pendingGroups.push({
+                uuid: e.uuid.slice(0, 64),
+                path: String(e.path || "").slice(0, 300),
+                deleteMethod: typeof e.delete === "string" ? e.delete : "refuse",
+                deletePermanent: e.permanent === true
+              })
             return
           }
           if (root.pendingEntries.length >= 5000) return
@@ -1045,6 +1230,7 @@ Item {
     open: root.opened
     focusTarget: root.showingSettings ? settingsKeys
       : root.showingEditor ? titleField
+      : root.showingGroupForm ? groupNameField
       : root.showingDetails ? detailKeys : (root.unlocked ? filterField : passwordField)
     contentWidth: popupPanel.fittedContentWidth(Style.space(480))
     contentHeight: popupPanel.fittedContentHeight(column.implicitHeight, Style.space(640))
@@ -1083,6 +1269,15 @@ Item {
               foreground: root.foreground
               enabled: root.groups.length > 0
               onClicked: root.openAdd()
+            }
+
+            PanelActionButton {
+              visible: root.showingList
+              iconText: "\uea80"
+              tooltipText: strings.t("group.addTopLevel")
+              foreground: root.foreground
+              enabled: root.groups.length > 0
+              onClicked: root.openGroupAdd("")
             }
 
             PanelActionButton {
@@ -1224,8 +1419,13 @@ Item {
           var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
           var shift = (event.modifiers & Qt.ShiftModifier) !== 0
           if (event.key === Qt.Key_Escape) {
-            if (root.searching) root.filterText = ""
+            if (root.confirmGroup) root.confirmGroup = null
+            else if (root.searching) root.filterText = ""
             else root.close()
+          } else if (event.key === Qt.Key_Delete && filterField.text === "" && root.selectedRow && root.selectedRow.kind === "group") {
+            root.askDeleteGroup(root.selectedRow.path)
+          } else if (event.key === Qt.Key_F2 && root.selectedRow && root.selectedRow.kind === "group") {
+            root.openGroupRename(root.selectedRow.path)
           } else if (event.key === Qt.Key_Down || (ctrl && (event.key === Qt.Key_J || event.key === Qt.Key_N))) {
             root.select(root.selectedIndex + 1)
           } else if (event.key === Qt.Key_Up || (ctrl && (event.key === Qt.Key_K || event.key === Qt.Key_P))) {
@@ -1283,6 +1483,57 @@ Item {
           : strings.tn("results", root.searchRows.length).arg(Commons.I18n.formatNumber(root.searchRows.length))
         color: root.muted
         font.pixelSize: Style.font.caption
+      }
+
+      // Group delete confirmation (list view).
+      Rectangle {
+        visible: root.showingList && root.confirmGroup !== null
+        width: parent.width
+        implicitHeight: groupConfirmRow.implicitHeight + Style.space(16)
+        height: visible ? implicitHeight : 0
+        radius: Style.cornerRadius
+        color: Util.alpha(Color.urgent, 0.12)
+        border.color: Util.alpha(Color.urgent, 0.5)
+        border.width: 1
+
+        RowLayout {
+          id: groupConfirmRow
+          anchors.fill: parent
+          anchors.margins: Style.space(8)
+          spacing: Style.space(8)
+
+          PlainText {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: {
+              var g = root.confirmGroup
+              if (!g) return ""
+              if (g.method === "refuse") return strings.t("group.deleteRefuse")
+              var what = strings.tn("group.entries", g.count).arg(Commons.I18n.formatNumber(g.count))
+              return (g.permanent ? strings.t("group.confirmPermanent") : strings.t("group.confirmRecycle")).arg(g.path).arg(what)
+            }
+          }
+
+          Button {
+            text: strings.t("delete.cancel")
+            bordered: true
+            foreground: root.foreground
+            enabled: !groupDeleteProc.running
+            onClicked: root.confirmGroup = null
+          }
+
+          Button {
+            visible: root.confirmGroup !== null && root.confirmGroup.method !== "refuse"
+            text: groupDeleteProc.running ? strings.t("delete.deleting")
+              : root.confirmGroup && root.confirmGroup.permanent ? strings.t("delete.confirmButtonPermanent") : strings.t("delete.confirmButton")
+            iconText: groupDeleteProc.running ? "" : ""
+            iconSpinning: groupDeleteProc.running
+            bordered: true
+            foreground: Color.urgent
+            enabled: !groupDeleteProc.running
+            onClicked: root.deleteGroup()
+          }
+        }
       }
 
       ListView {
@@ -1656,6 +1907,95 @@ Item {
         }
       }
 
+      // ── Group form (add / rename) ──
+      Column {
+        id: groupFormView
+        visible: root.showingGroupForm
+        width: parent.width
+        spacing: Style.space(6)
+
+        Keys.onPressed: function(event) {
+          if (event.key === Qt.Key_Escape) root.closeGroupForm()
+          else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) root.saveGroupForm()
+          else return
+          event.accepted = true
+        }
+
+        RowLayout {
+          width: parent.width
+          spacing: Style.space(8)
+
+          PanelActionButton {
+            iconText: ""
+            tooltipText: strings.t("editor.cancel")
+            foreground: root.foreground
+            onClicked: root.closeGroupForm()
+          }
+
+          PlainText {
+            Layout.fillWidth: true
+            text: root.groupFormMode === "add" ? strings.t("group.addTitle") : strings.t("group.renameTitle")
+            font.pixelSize: Style.font.title
+            font.bold: true
+          }
+        }
+
+        EditorLabel { text: root.groupFormMode === "add" ? strings.t("group.inside") : strings.t("group.renaming") }
+        PlainText {
+          width: parent.width
+          text: root.groupFormMode === "add"
+            ? (root.groupFormPath !== "" ? root.groupFormPath : strings.t("details.topLevel"))
+            : root.groupFormPath
+          color: root.muted
+          elide: Text.ElideMiddle
+        }
+
+        EditorLabel { text: strings.t("group.name") }
+        TextField {
+          id: groupNameField
+          width: parent.width
+          maximumLength: 255
+          placeholderText: strings.t("group.namePlaceholder")
+          enabled: !groupSaveProc.running
+          onTextEdited: root.touch()
+        }
+
+        PlainText {
+          visible: root.groupFormError !== ""
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: root.groupFormError
+          color: Color.urgent
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        RowLayout {
+          width: parent.width
+          spacing: Style.space(8)
+
+          Item { Layout.fillWidth: true }
+
+          Button {
+            text: strings.t("editor.cancel")
+            bordered: true
+            foreground: root.foreground
+            enabled: !groupSaveProc.running
+            onClicked: root.closeGroupForm()
+          }
+
+          Button {
+            text: groupSaveProc.running ? strings.t("editor.saving")
+              : root.groupFormMode === "add" ? strings.t("group.create") : strings.t("group.rename")
+            iconText: groupSaveProc.running ? "" : ""
+            iconSpinning: groupSaveProc.running
+            bordered: true
+            foreground: root.foreground
+            enabled: !groupSaveProc.running && groupNameField.text.trim() !== ""
+            onClicked: root.saveGroupForm()
+          }
+        }
+      }
+
       // ── Details view ──
       Column {
         id: detailView
@@ -1988,11 +2328,12 @@ Item {
       }
 
       PlainText {
-        visible: root.unlocked && !root.showingSettings && (root.entries.length > 0 || root.showingEditor)
+        visible: root.unlocked && !root.showingSettings && (root.entries.length > 0 || root.showingEditor || root.showingGroupForm || root.groups.length > 1)
         width: parent.width
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.WordWrap
-        text: root.showingEditor ? strings.t("hint.editor")
+        text: root.showingGroupForm ? strings.t("hint.groupForm")
+          : root.showingEditor ? strings.t("hint.editor")
           : root.showingDetails ? strings.t("hint.details")
           : root.searching ? strings.t("hint.search") : strings.t("hint.tree")
         color: root.muted
@@ -2096,6 +2437,43 @@ Item {
           color: root.muted
           font.pixelSize: Style.font.body
           elide: Text.ElideRight
+        }
+
+        // Group actions, on the selected or hovered group.
+        Row {
+          visible: rowItem.isGroup && (rowItem.selected || rowItem.hot)
+          spacing: Style.space(1)
+          Layout.alignment: Qt.AlignVCenter
+
+          PanelActionButton {
+            iconText: ""
+            tooltipText: strings.t("group.addEntryHere")
+            foreground: root.foreground
+            onClicked: { root.selectedIndex = rowItem.index; root.openAdd() }
+          }
+
+          PanelActionButton {
+            iconText: ""
+            tooltipText: strings.t("group.addSubgroup")
+            foreground: root.foreground
+            onClicked: root.openGroupAdd(rowItem.modelData.path)
+          }
+
+          PanelActionButton {
+            iconText: ""
+            tooltipText: strings.t("group.renameButton")
+            foreground: root.foreground
+            onClicked: root.openGroupRename(rowItem.modelData.path)
+          }
+
+          PanelActionButton {
+            iconText: ""
+            tooltipText: strings.t("group.deleteButton")
+            foreground: root.foreground
+            hoverColor: Color.urgent
+            enabled: !groupDeleteProc.running
+            onClicked: { root.selectedIndex = rowItem.index; root.askDeleteGroup(rowItem.modelData.path) }
+          }
         }
 
         Row {

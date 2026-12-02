@@ -9,6 +9,15 @@
   kp-xml details     JSON for the $KP_UUID entry's details view: notes,
                      last-modified time, attachment names, and custom
                      attributes (values of protected ones left out).
+  kp-xml apply       Print the export with one change applied, for
+                     kp-helper to import and merge back. The change is
+                     JSON in $KP_CHANGE: {"mode": "edit", "uuid", ...} or
+                     {"mode": "add", "group" (group UUID), "uuid" (new)},
+                     plus any of title, username, password, url, notes.
+                     Fields left out stay as they are.
+
+`list` also prints one {"kind": "group", "uuid", "path"} line per group
+(the root group has path ""), so empty groups can be chosen too.
 
 Entries are addressed by UUID, so entries with the same title in the same
 group (or a "/" in the title) are handled correctly.
@@ -17,6 +26,7 @@ Exit codes: 0 ok, 1 bad input, 5 entry/attribute not found or empty.
 """
 
 import base64
+import binascii
 import hashlib
 import hmac
 import json
@@ -69,7 +79,8 @@ def walk(group, path, skip_uuid):
         yield from walk(child, path + [name], skip_uuid)
 
 
-def load():
+def parse():
+    """(document root, top group, recycle bin UUID or None)."""
     data = sys.stdin.buffer.read()
     if not data.strip():
         sys.exit(1)
@@ -81,7 +92,20 @@ def load():
     top = root.find("Root/Group")
     if top is None:
         sys.exit(1)
+    return root, top, skip
+
+
+def load():
+    _, top, skip = parse()
     return list(walk(top, [], skip))
+
+
+def walk_groups(group, path, skip):
+    yield path, group
+    for child in group.findall("Group"):
+        if skip and child.findtext("UUID") == skip:
+            continue
+        yield from walk_groups(child, path + [child.findtext("Name") or ""], skip)
 
 
 def has_totp(fields):
@@ -144,7 +168,16 @@ def totp(fields):
 
 
 def cmd_list():
-    for count, (path, entry) in enumerate(load()):
+    _, top, skip = parse()
+    for count, (path, group) in enumerate(walk_groups(top, [], skip)):
+        if count >= MAX_ENTRIES:
+            break
+        sys.stdout.write(json.dumps({
+            "kind": "group",
+            "uuid": group.findtext("UUID") or "",
+            "path": "/".join(path)[:MAX_LEN],
+        }, ensure_ascii=False) + "\n")
+    for count, (path, entry) in enumerate(walk(top, [], skip)):
         if count >= MAX_ENTRIES:
             break
         f = strings_of(entry)
@@ -219,11 +252,109 @@ def cmd_details():
     return 0
 
 
+# Lengths a saved field may have; the panel enforces the same.
+FIELD_LIMITS = {"title": 1000, "username": 1000, "password": 4096, "url": 4096, "notes": 100000}
+FIELD_KEYS = {"title": "Title", "username": "UserName", "password": "Password", "url": "URL", "notes": "Notes"}
+
+
+def set_string(entry, key, value, protect=False):
+    for s in entry.findall("String"):
+        if s.findtext("Key") == key:
+            v = s.find("Value")
+            if v is None:
+                v = ET.SubElement(s, "Value")
+            break
+    else:
+        s = ET.Element("String")
+        ET.SubElement(s, "Key").text = key
+        v = ET.SubElement(s, "Value")
+        # Strings go before Times/AutoType/History, as KeePass writes them.
+        index = next((i for i, c in enumerate(list(entry)) if c.tag in ("Times", "AutoType", "History")), len(entry))
+        entry.insert(index, s)
+    v.text = value
+    if protect:
+        v.set("ProtectInMemory", "True")
+
+
+def cmd_apply():
+    try:
+        change = json.loads(os.environ.get("KP_CHANGE", ""))
+    except ValueError:
+        print("Invalid change", file=sys.stderr)
+        return 1
+    if not isinstance(change, dict) or change.get("mode") not in ("edit", "add"):
+        print("Invalid change", file=sys.stderr)
+        return 1
+    for field, limit in FIELD_LIMITS.items():
+        if field in change and (not isinstance(change[field], str) or len(change[field]) > limit):
+            print(f"Invalid {field}", file=sys.stderr)
+            return 1
+    if "title" in change and not change["title"].strip():
+        print("The title can't be empty", file=sys.stderr)
+        return 1
+
+    root, top, skip = parse()
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    if change["mode"] == "edit":
+        entry = find_entry([e for _, e in walk(top, [], skip)], str(change.get("uuid", "")))
+        if entry is None:
+            print("Entry not found (was it moved or deleted?)", file=sys.stderr)
+            return 5
+    else:
+        group = None
+        for _, g in walk_groups(top, [], skip):
+            if g.findtext("UUID") == str(change.get("group", "")):
+                group = g
+                break
+        if group is None:
+            print("Group not found", file=sys.stderr)
+            return 5
+        try:
+            if len(base64.b64decode(str(change.get("uuid", "")), validate=True)) != 16:
+                raise ValueError
+        except (ValueError, binascii.Error):
+            print("Invalid new entry UUID", file=sys.stderr)
+            return 1
+        if not change.get("title", "").strip():
+            print("The title can't be empty", file=sys.stderr)
+            return 1
+        entry = ET.Element("Entry")
+        ET.SubElement(entry, "UUID").text = change["uuid"]
+        times = ET.SubElement(entry, "Times")
+        for tag in ("CreationTime", "LastModificationTime", "LastAccessTime", "ExpiryTime", "LocationChanged"):
+            ET.SubElement(times, tag).text = now
+        ET.SubElement(times, "Expires").text = "False"
+        ET.SubElement(times, "UsageCount").text = "0"
+        for field in FIELD_KEYS:
+            change.setdefault(field, "")
+        # New entries go after the group's existing entries, before subgroups.
+        index = next((i for i, c in enumerate(list(group)) if c.tag == "Group"), len(group))
+        group.insert(index, entry)
+
+    for field, key in FIELD_KEYS.items():
+        if field in change:
+            set_string(entry, key, change[field], protect=(field == "password"))
+    # The merge keeps whichever side is newer, so the change must be newest.
+    times = entry.find("Times")
+    if times is None:
+        times = ET.SubElement(entry, "Times")
+    modified = times.find("LastModificationTime")
+    if modified is None:
+        modified = ET.SubElement(times, "LastModificationTime")
+    modified.text = now
+
+    sys.stdout.buffer.write(ET.tostring(root, encoding="utf-8", xml_declaration=True))
+    return 0
+
+
 def main():
     try:
         if len(sys.argv) >= 2 and sys.argv[1] == "list":
             cmd_list()
             return 0
+        if len(sys.argv) >= 2 and sys.argv[1] == "apply":
+            return cmd_apply()
         if len(sys.argv) >= 2 and sys.argv[1] == "details":
             return cmd_details()
         if len(sys.argv) >= 3 and sys.argv[1] == "get":
@@ -231,7 +362,7 @@ def main():
     except ET.ParseError:
         print("Couldn't parse the database export", file=sys.stderr)
         return 1
-    print("Usage: kp-xml list | details | get <password|username|url|notes|totp|field>", file=sys.stderr)
+    print("Usage: kp-xml list | details | apply | get <password|username|url|notes|totp|field>", file=sys.stderr)
     return 1
 
 

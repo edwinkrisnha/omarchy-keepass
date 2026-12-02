@@ -60,6 +60,16 @@ An entry's details show its username, password (hidden), TOTP, URL, custom attri
 | Up/Down | Scroll |
 | Esc, ←, Backspace | Back to the list |
 
+Press **E** or click the pencil to edit the entry.
+
+### Adding and editing entries
+
+Click **+** in the header to add an entry. It goes into the group of the selected row unless you choose another. In an entry's details, press **E** or click the pencil to edit its title, username, password, URL, and notes. In either form, the dice button generates a 24-character password and the eye shows it. Ctrl+S saves and Esc cancels. When editing, the password only changes if you type or generate a new one.
+
+How a save works: `kp-helper` exports the database, applies the change to that entry (matched by UUID, so entries that share a title are fine), imports the result into a temporary database under `$XDG_RUNTIME_DIR`, and runs `keepassxc-cli merge` into your file. The plaintext export only goes through pipes, never to disk. The merge keeps the entry's previous version in its history, and leaves your database's encryption settings and everything else alone. Before each save, the previous file is copied to `<name>.old.kdbx`, the same name KeePassXC uses for its own backups.
+
+If KeePassXC has the database open, it reloads the file after a save. If KeePassXC has unsaved changes, save them there first, or KeePassXC will ask you to merge.
+
 Notes, custom attributes, and a revealed password load only when you open an entry. They're cleared when you go back, close the panel, or lock. The header has expand-all/collapse-all, reload, and lock buttons.
 
 ### Hotkey and IPC
@@ -110,7 +120,7 @@ You can also set them from the command line, for example `omarchy bar set edwin.
 - When the database opens, `kp-helper` and `kp-xml` turn the XML export into entry metadata: UUID, title, username, URL, group, and whether the entry has TOTP. Passwords, notes, and TOTP seeds don't reach the shell then; notes and unprotected custom attributes load only for an entry whose details you open, and a password only when you reveal it. When you copy one, the helper exports the database again and takes just that field from the entry with that UUID. TOTP codes are computed locally from the entry's `otp` URI or legacy `TOTP Seed`/`TOTP Settings`, including Steam codes.
 - Copied secrets are marked with `wl-copy --sensitive`. Omarchy's clipboard history and other managers that respect that hint don't record them.
 - The widget displays all database text as plain text, and notification bodies are markup-escaped.
-- The panel is read-only: it can't add, edit, or delete entries. Use KeePassXC for that.
+- The panel can't delete entries, move them between groups, or edit custom attributes, TOTP settings, or attachments. Use KeePassXC for those.
 
 ## Limitations
 

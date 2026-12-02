@@ -63,8 +63,13 @@ Item {
   property var detailData: null
   property string detailError: ""
   property string revealedPassword: ""
-  readonly property bool showingDetails: unlocked && detailEntry !== null && !showingSettings
+  readonly property bool showingDetails: unlocked && detailEntry !== null && !showingSettings && !showingEditor
   property bool showingSettings: false
+  property bool showingEditor: false
+  readonly property bool showingList: unlocked && !showingSettings && !showingDetails && !showingEditor
+  // Every group (including empty ones) as {uuid, path}, for the editor.
+  property var groups: []
+  property var pendingGroups: []
 
   readonly property int maxResults: 500
   readonly property int rowHeight: Style.space(30)
@@ -198,6 +203,7 @@ Item {
   function close() {
     root.opened = false
     root.showingSettings = false
+    if (root.showingEditor) root.closeEditor()
     root.closeDetails()
   }
 
@@ -216,6 +222,7 @@ Item {
   function focusInput() {
     if (!root.opened) return
     if (root.showingSettings) settingsKeys.forceActiveFocus()
+    else if (root.showingEditor) titleField.forceActiveFocus()
     else if (root.showingDetails) detailKeys.forceActiveFocus()
     else if (root.unlocked) filterField.forceActiveFocus()
     else if (root.databasePath === "") databaseField.forceActiveFocus()
@@ -311,6 +318,155 @@ Item {
     if (!row) return
     if (row.kind === "group") root.toggleGroup(row.path)
     else root.copy(row.entry, shift ? "username" : "password")
+  }
+
+  // ── Editor (add / edit) ──────────────────────────────────────────────
+  // Saves go through kp-helper save: the change is applied to an export,
+  // imported into a temporary database, and merged back by UUID.
+  property string editorMode: "add"
+  property string editorGroup: ""
+  property string editorUuid: ""
+  property bool editorPasswordTouched: false
+  property bool editorShowPassword: false
+  property bool editorNotesTruncated: false
+  property string editorError: ""
+  // The values the form opened with; an edit only sends what changed, so a
+  // field reference ({REF:...}) that wasn't touched stays a reference.
+  property var editorOriginal: ({})
+  property string pendingSelectUuid: ""
+
+  readonly property string backupName: {
+    var name = root.databaseName
+    return /\.kdbx$/i.test(name) ? name.replace(/\.kdbx$/i, ".old.kdbx") : name + ".old"
+  }
+
+  function groupUuidForPath(path) {
+    for (var i = 0; i < root.groups.length; i++)
+      if (root.groups[i].path === path) return root.groups[i].uuid
+    return ""
+  }
+
+  function fillEditor(values) {
+    titleField.text = values.title
+    usernameField.text = values.username
+    passwordEditField.text = ""
+    urlField.text = values.url
+    notesEdit.text = values.notes
+    root.editorOriginal = values
+    root.editorPasswordTouched = false
+    root.editorShowPassword = false
+    root.editorError = ""
+  }
+
+  function openAdd() {
+    if (!root.unlocked) return
+    root.touch()
+    // Default to the group of whatever is selected.
+    var row = root.selectedRow
+    var path = !row ? "" : row.kind === "group" ? row.path : row.entry.group
+    root.editorMode = "add"
+    root.editorUuid = ""
+    root.editorGroup = root.groupUuidForPath(path) || root.groupUuidForPath("")
+    root.editorNotesTruncated = false
+    root.fillEditor({ title: "", username: "", url: "", notes: "" })
+    root.showingEditor = true
+    Qt.callLater(root.focusInput)
+  }
+
+  function openEdit() {
+    var e = root.detailEntry
+    if (!e || !root.detailData) return
+    root.touch()
+    root.editorMode = "edit"
+    root.editorUuid = e.uuid
+    // Details cap notes at 20000 characters; editing a cut-off copy would
+    // lose the rest, so such notes are shown read-only.
+    root.editorNotesTruncated = root.detailData.notes.length >= 20000
+    root.fillEditor({ title: e.title, username: e.username, url: e.url, notes: root.detailData.notes })
+    root.showingEditor = true
+    Qt.callLater(root.focusInput)
+  }
+
+  function closeEditor() {
+    root.showingEditor = false
+    passwordEditField.text = ""
+    notesEdit.text = ""
+    root.editorShowPassword = false
+    root.editorError = ""
+    saveProc.environment = ({})
+    Qt.callLater(root.focusInput)
+  }
+
+  function generatePassword() {
+    if (generateProc.running) return
+    root.touch()
+    generateProc.running = true
+  }
+
+  function saveEditor() {
+    if (saveProc.running || !root.showingEditor) return
+    root.touch()
+    var title = titleField.text
+    if (title.trim() === "") { root.editorError = strings.t("editor.titleRequired"); return }
+    var change
+    if (root.editorMode === "add") {
+      if (root.editorGroup === "") { root.editorError = strings.t("editor.groupRequired"); return }
+      change = {
+        mode: "add", group: root.editorGroup, title: title, username: usernameField.text,
+        password: passwordEditField.text, url: urlField.text, notes: notesEdit.text
+      }
+    } else {
+      change = { mode: "edit", uuid: root.editorUuid }
+      var o = root.editorOriginal
+      if (title !== o.title) change.title = title
+      if (usernameField.text !== o.username) change.username = usernameField.text
+      if (urlField.text !== o.url) change.url = urlField.text
+      if (!root.editorNotesTruncated && notesEdit.text !== o.notes) change.notes = notesEdit.text
+      if (root.editorPasswordTouched) change.password = passwordEditField.text
+      if (Object.keys(change).length === 2) { root.closeEditor(); return }
+    }
+    root.editorError = ""
+    saveProc.environment = root.helperEnv({ KP_CHANGE: JSON.stringify(change) })
+    saveProc.running = true
+  }
+
+  function finishSave(exitCode) {
+    saveProc.environment = ({})
+    if (exitCode !== 0) {
+      var detail = String(saveErr.text || "").trim().split("\n")[0].slice(0, 300)
+      root.editorError = strings.t("editor.saveFailed").arg(
+        exitCode === 2 || exitCode === 3 || exitCode === 4 || exitCode === 124 ? root.errorFor(exitCode, saveErr.text) : (detail || ("exit " + exitCode)))
+      return
+    }
+    var uuid = String(saveOut.text || "").trim().split("\n")[0].slice(0, 64)
+    root.notify(root.editorMode === "add" ? strings.t("notify.added") : strings.t("notify.saved"),
+      titleField.text + (usernameField.text !== "" ? " (" + usernameField.text + ")" : ""))
+    root.closeEditor()
+    // Reload, then show the saved entry's details.
+    root.pendingSelectUuid = uuid
+    root.loadEntries()
+  }
+
+  Process {
+    id: saveProc
+    command: ["/usr/bin/timeout", "120", "/usr/bin/bash", root.helperPath, "save"]
+    stdout: StdioCollector { id: saveOut }
+    stderr: StdioCollector { id: saveErr }
+    onExited: function(exitCode) { root.finishSave(exitCode) }
+  }
+
+  Process {
+    id: generateProc
+    command: ["/usr/bin/timeout", "10", "/usr/bin/bash", root.helperPath, "generate"]
+    stdout: StdioCollector { id: generateOut }
+    onExited: function(exitCode) {
+      var pw = String(generateOut.text || "").replace(/\n+$/, "")
+      if (exitCode === 0 && pw !== "" && root.showingEditor) {
+        passwordEditField.text = pw.slice(0, 4096)
+        root.editorPasswordTouched = true
+        root.editorShowPassword = true
+      }
+    }
   }
 
   // ── Details view ─────────────────────────────────────────────────────
@@ -492,6 +648,7 @@ Item {
     root.busy = true
     root.errorText = ""
     root.pendingEntries = []
+    root.pendingGroups = []
     listProc.environment = root.helperEnv({})
     listProc.running = true
   }
@@ -502,6 +659,8 @@ Item {
     if (exitCode === 0) {
       root.entries = root.pendingEntries
       root.pendingEntries = []
+      root.groups = root.pendingGroups.slice().sort(function(a, b) { return root.compareText(a.path, b.path) })
+      root.pendingGroups = []
       var wasUnlocked = root.unlocked
       root.unlocked = true
       passwordField.text = ""
@@ -517,10 +676,19 @@ Item {
         rememberProc.environment = ({ KP_DB: root.databasePath })
         rememberProc.running = true
       }
+      if (root.pendingSelectUuid !== "") {
+        var wanted = root.pendingSelectUuid
+        root.pendingSelectUuid = ""
+        for (var i = 0; i < root.entries.length; i++) {
+          if (root.entries[i].uuid === wanted) { root.openDetails(root.entries[i]); break }
+        }
+      }
       Qt.callLater(root.focusInput)
       return
     }
     root.pendingEntries = []
+    root.pendingGroups = []
+    root.pendingSelectUuid = ""
     var message = root.errorFor(exitCode, listErr.text)
     // A failed reload (password changed, file moved) locks rather than
     // keep showing a state we can no longer act on.
@@ -534,7 +702,9 @@ Item {
     root.masterPassword = ""
     root.unlocked = false
     root.entries = []
+    root.groups = []
     root.expanded = ({})
+    root.closeEditor()
     root.closeDetails()
     root.filterText = ""
     root.errorText = ""
@@ -601,9 +771,14 @@ Item {
     command: ["/usr/bin/timeout", "60", "/usr/bin/bash", root.helperPath, "list"]
     stdout: SplitParser {
       onRead: data => {
-        if (root.pendingEntries.length >= 5000) return
         try {
           var e = JSON.parse(data)
+          if (e && e.kind === "group") {
+            if (root.pendingGroups.length < 5000 && typeof e.uuid === "string")
+              root.pendingGroups.push({ uuid: e.uuid.slice(0, 64), path: String(e.path || "").slice(0, 300) })
+            return
+          }
+          if (root.pendingEntries.length >= 5000) return
           if (!e || typeof e.title !== "string" || typeof e.uuid !== "string") return
           root.pendingEntries.push({
             uuid: e.uuid.slice(0, 64),
@@ -704,6 +879,15 @@ Item {
     color: root.foreground
     font.family: root.fontFamily
     font.pixelSize: Style.font.body
+  }
+
+  component EditorLabel: Text {
+    textFormat: Text.PlainText
+    width: parent ? parent.width : 0
+    topPadding: Style.space(2)
+    color: root.muted
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.caption
   }
 
   // One settings line: label and a short description on the left, the
@@ -812,6 +996,7 @@ Item {
     bar: root.bar
     open: root.opened
     focusTarget: root.showingSettings ? settingsKeys
+      : root.showingEditor ? titleField
       : root.showingDetails ? detailKeys : (root.unlocked ? filterField : passwordField)
     contentWidth: popupPanel.fittedContentWidth(Style.space(480))
     contentHeight: popupPanel.fittedContentHeight(column.implicitHeight, Style.space(640))
@@ -844,7 +1029,16 @@ Item {
             spacing: Style.space(2)
 
             PanelActionButton {
-              visible: root.unlocked && !root.showingSettings && !root.showingDetails && !root.searching && Object.keys(root.tree.groups).length > 0
+              visible: root.showingList
+              iconText: "\uf067"
+              tooltipText: strings.t("editor.add")
+              foreground: root.foreground
+              enabled: root.groups.length > 0
+              onClicked: root.openAdd()
+            }
+
+            PanelActionButton {
+              visible: root.showingList && !root.searching && Object.keys(root.tree.groups).length > 0
               iconText: root.allExpanded ? "" : ""
               tooltipText: root.allExpanded ? strings.t("action.collapseAll") : strings.t("action.expandAll")
               foreground: root.foreground
@@ -854,7 +1048,7 @@ Item {
             PanelActionButton {
               iconText: ""
               tooltipText: strings.t("action.refresh")
-              visible: root.unlocked && !root.showingSettings
+              visible: root.unlocked && !root.showingSettings && !root.showingEditor
               foreground: root.foreground
               enabled: !root.busy
               onClicked: { root.touch(); root.loadEntries() }
@@ -973,7 +1167,7 @@ Item {
       // ── Unlocked: search + tree/results ──
       TextField {
         id: filterField
-        visible: root.unlocked && !root.showingDetails && !root.showingSettings
+        visible: root.showingList
         width: parent.width
         text: root.filterText
         placeholderText: strings.t("field.filter")
@@ -1013,7 +1207,7 @@ Item {
       }
 
       PlainText {
-        visible: root.unlocked && !root.showingDetails && !root.showingSettings && root.entries.length === 0 && !root.busy
+        visible: root.showingList && root.entries.length === 0 && !root.busy
         width: parent.width
         topPadding: Style.space(16)
         bottomPadding: Style.space(16)
@@ -1023,7 +1217,7 @@ Item {
       }
 
       PlainText {
-        visible: root.unlocked && !root.showingDetails && !root.showingSettings && root.searching && root.searchRows.length === 0
+        visible: root.showingList && root.searching && root.searchRows.length === 0
         width: parent.width
         topPadding: Style.space(16)
         bottomPadding: Style.space(16)
@@ -1034,7 +1228,7 @@ Item {
       }
 
       PlainText {
-        visible: root.unlocked && !root.showingDetails && !root.showingSettings && root.searching && root.searchRows.length > 0
+        visible: root.showingList && root.searching && root.searchRows.length > 0
         width: parent.width
         text: root.searchRows.length > root.maxResults
           ? strings.tn("results.capped", root.searchRows.length).arg(Commons.I18n.formatNumber(root.maxResults)).arg(Commons.I18n.formatNumber(root.searchRows.length))
@@ -1045,7 +1239,7 @@ Item {
 
       ListView {
         id: entryList
-        visible: root.unlocked && !root.showingDetails && !root.showingSettings && root.rows.length > 0
+        visible: root.showingList && root.rows.length > 0
         width: parent.width
         height: Math.min(root.rows.length * root.rowHeight, Style.space(440))
         clip: true
@@ -1200,6 +1394,220 @@ Item {
         }
       }
 
+      // ── Editor (add / edit) ──
+      Column {
+        id: editorView
+        visible: root.showingEditor
+        width: parent.width
+        spacing: Style.space(6)
+
+        Keys.onPressed: function(event) {
+          var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+          if (event.key === Qt.Key_Escape) {
+            root.closeEditor()
+          } else if (ctrl && event.key === Qt.Key_S) {
+            root.saveEditor()
+          } else {
+            return
+          }
+          event.accepted = true
+        }
+
+        RowLayout {
+          width: parent.width
+          spacing: Style.space(8)
+
+          PanelActionButton {
+            iconText: ""
+            tooltipText: strings.t("editor.cancel")
+            foreground: root.foreground
+            onClicked: root.closeEditor()
+          }
+
+          PlainText {
+            Layout.fillWidth: true
+            text: root.editorMode === "add" ? strings.t("editor.addTitle") : strings.t("editor.editTitle")
+            font.pixelSize: Style.font.title
+            font.bold: true
+            elide: Text.ElideRight
+          }
+        }
+
+        EditorLabel { text: strings.t("editor.group") }
+
+        SearchableDropdown {
+          visible: root.editorMode === "add"
+          width: parent.width
+          showLabel: false
+          options: root.groups.map(function(g) {
+            return { value: g.uuid, label: g.path !== "" ? g.path : strings.t("details.topLevel") }
+          })
+          value: root.editorGroup
+          placeholderText: strings.t("editor.groupSearch")
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+          onChanged: function(v) { root.editorGroup = v }
+        }
+
+        PlainText {
+          visible: root.editorMode === "edit"
+          width: parent.width
+          text: root.detailEntry && root.detailEntry.group !== "" ? root.detailEntry.group : strings.t("details.topLevel")
+          color: root.muted
+          elide: Text.ElideMiddle
+        }
+
+        EditorLabel { text: strings.t("editor.title") }
+        TextField {
+          id: titleField
+          width: parent.width
+          placeholderText: strings.t("editor.titlePlaceholder")
+          maximumLength: 1000
+          enabled: !saveProc.running
+          onTextEdited: root.touch()
+        }
+
+        EditorLabel { text: strings.t("attr.username") }
+        TextField {
+          id: usernameField
+          width: parent.width
+          maximumLength: 1000
+          enabled: !saveProc.running
+          onTextEdited: root.touch()
+        }
+
+        EditorLabel { text: strings.t("attr.password") }
+        RowLayout {
+          width: parent.width
+          spacing: Style.space(2)
+
+          TextField {
+            id: passwordEditField
+            Layout.fillWidth: true
+            password: !root.editorShowPassword
+            maximumLength: 4096
+            enabled: !saveProc.running
+            placeholderText: root.editorMode === "edit" ? strings.t("editor.passwordUnchanged") : ""
+            onTextEdited: { root.editorPasswordTouched = true; root.touch() }
+          }
+
+          PanelActionButton {
+            iconText: root.editorShowPassword ? "" : ""
+            tooltipText: root.editorShowPassword ? strings.t("details.hide") : strings.t("editor.show")
+            foreground: root.foreground
+            onClicked: root.editorShowPassword = !root.editorShowPassword
+          }
+
+          PanelActionButton {
+            iconText: generateProc.running ? "" : ""
+            tooltipText: strings.t("editor.generate")
+            foreground: root.foreground
+            enabled: !generateProc.running && !saveProc.running
+            onClicked: root.generatePassword()
+          }
+        }
+
+        EditorLabel { text: strings.t("attr.url") }
+        TextField {
+          id: urlField
+          width: parent.width
+          maximumLength: 4096
+          placeholderText: "https://"
+          enabled: !saveProc.running
+          onTextEdited: root.touch()
+        }
+
+        EditorLabel { text: strings.t("attr.notes") }
+        Rectangle {
+          width: parent.width
+          height: Math.min(Math.max(notesEditFlick.contentHeight + Style.space(12), Style.space(64)), Style.space(140))
+          radius: Style.cornerRadius
+          color: Util.alpha(root.foreground, notesEdit.activeFocus ? 0.08 : 0.05)
+          border.color: notesEdit.activeFocus ? Color.accent : Util.alpha(root.foreground, 0.15)
+          border.width: 1
+
+          Flickable {
+            id: notesEditFlick
+            anchors.fill: parent
+            anchors.margins: Style.space(6)
+            contentWidth: width
+            contentHeight: notesEdit.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+
+            TextEdit {
+              id: notesEdit
+              width: notesEditFlick.width
+              textFormat: TextEdit.PlainText
+              wrapMode: TextEdit.Wrap
+              selectByMouse: true
+              activeFocusOnTab: true
+              readOnly: saveProc.running || root.editorNotesTruncated
+              color: root.foreground
+              selectionColor: Util.alpha(Color.accent, 0.35)
+              selectedTextColor: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              onTextChanged: if (activeFocus) root.touch()
+              onCursorRectangleChanged: {
+                if (cursorRectangle.y < notesEditFlick.contentY) notesEditFlick.contentY = cursorRectangle.y
+                else if (cursorRectangle.y + cursorRectangle.height > notesEditFlick.contentY + notesEditFlick.height)
+                  notesEditFlick.contentY = cursorRectangle.y + cursorRectangle.height - notesEditFlick.height
+              }
+            }
+          }
+        }
+
+        PlainText {
+          visible: root.editorNotesTruncated
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: strings.t("editor.notesTooLong")
+          color: root.muted
+          font.pixelSize: Style.font.caption
+        }
+
+        PlainText {
+          visible: root.editorError !== ""
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: root.editorError
+          color: Color.urgent
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        RowLayout {
+          width: parent.width
+          spacing: Style.space(8)
+
+          PlainText {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: strings.t("editor.backupNote").arg(root.backupName)
+            color: root.muted
+            font.pixelSize: Style.font.caption
+          }
+
+          Button {
+            text: strings.t("editor.cancel")
+            bordered: true
+            foreground: root.foreground
+            enabled: !saveProc.running
+            onClicked: root.closeEditor()
+          }
+
+          Button {
+            text: saveProc.running ? strings.t("editor.saving") : strings.t("editor.save")
+            iconText: saveProc.running ? "" : ""
+            iconSpinning: saveProc.running
+            bordered: true
+            foreground: root.foreground
+            enabled: !saveProc.running && titleField.text.trim() !== "" && (root.editorMode === "edit" || root.editorGroup !== "")
+            onClicked: root.saveEditor()
+          }
+        }
+      }
+
       // ── Details view ──
       Column {
         id: detailView
@@ -1228,6 +1636,8 @@ Item {
               root.openUrl(entry)
             } else if (ctrl && event.key === Qt.Key_R) {
               root.toggleReveal()
+            } else if (!ctrl && event.key === Qt.Key_E) {
+              root.openEdit()
             } else if (ctrl && event.key === Qt.Key_L) {
               root.lock()
             } else if (event.key === Qt.Key_Down || event.key === Qt.Key_J) {
@@ -1271,6 +1681,15 @@ Item {
               font.pixelSize: Style.font.caption
               elide: Text.ElideMiddle
             }
+          }
+
+          // Needs the loaded notes, which the editor starts from.
+          PanelActionButton {
+            iconText: ""
+            tooltipText: strings.t("editor.edit")
+            foreground: root.foreground
+            enabled: root.detailData !== null && !saveProc.running
+            onClicked: root.openEdit()
           }
         }
 
@@ -1460,11 +1879,12 @@ Item {
       }
 
       PlainText {
-        visible: root.unlocked && !root.showingSettings && root.entries.length > 0
+        visible: root.unlocked && !root.showingSettings && (root.entries.length > 0 || root.showingEditor)
         width: parent.width
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.WordWrap
-        text: root.showingDetails ? strings.t("hint.details")
+        text: root.showingEditor ? strings.t("hint.editor")
+          : root.showingDetails ? strings.t("hint.details")
           : root.searching ? strings.t("hint.search") : strings.t("hint.tree")
         color: root.muted
         font.pixelSize: Style.font.caption

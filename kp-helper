@@ -12,6 +12,10 @@
 #                                  custom fields, and attachment names.
 #   kp-helper reveal               Print the $KP_UUID entry's password, for
 #                                  the details view's reveal toggle.
+#   kp-helper save                 Apply the change in $KP_CHANGE (see kp-xml
+#                                  apply) to the database. Prints the entry's
+#                                  UUID. Keeps a backup as <name>.old.kdbx.
+#   kp-helper generate             Print a new random password.
 #   kp-helper remember             Save $KP_DB as the last-used database.
 #
 # Inputs come from the environment, never argv, so they don't show up in
@@ -38,6 +42,13 @@ keyfile=${keyfile/#\~/$HOME}
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-keepass"
 
 fail() { printf '%s\n' "$2" >&2; exit "$1"; }
+
+if [[ $cmd == generate ]]; then
+  # 24 characters from lower, upper, digits, and symbols, at least one of
+  # each, skipping look-alikes such as l/1/O/0.
+  keepassxc-cli generate -L 24 -l -U -n -s --every-group --exclude-similar
+  exit
+fi
 
 if [[ $cmd == remember ]]; then
   mkdir -p "$state_dir" && printf '%s\n' "$db" >"$state_dir/database"
@@ -105,6 +116,58 @@ case $cmd in
     exit "$status"
     ;;
 
+  save)
+    [[ -n ${KP_CHANGE:-} ]] || fail 1 "No change given"
+    mode=$(python3 -I -c 'import json, os; print(json.loads(os.environ["KP_CHANGE"]).get("mode", ""))' 2>/dev/null)
+    if [[ $mode == add ]]; then
+      # The new entry's UUID is decided here so it can be reported back.
+      new_uuid=$(python3 -I -c 'import base64, uuid; print(base64.b64encode(uuid.uuid4().bytes).decode())')
+      KP_CHANGE=$(python3 -I -c 'import json, os, sys; c = json.loads(os.environ["KP_CHANGE"]); c["uuid"] = sys.argv[1]; print(json.dumps(c))' "$new_uuid")
+      export KP_CHANGE
+    elif [[ $mode != edit ]]; then
+      fail 1 "Invalid change"
+    fi
+
+    # Export, apply the change, and hold the result in memory: the
+    # plaintext XML only ever travels through pipes.
+    xml_doc=$(
+      kp export -f xml "$db" | xml apply
+      exit $((PIPESTATUS[0] ? 100 : PIPESTATUS[1]))
+    )
+    status=$?
+    ((status == 100)) && report_error
+    ((status == 0)) || exit "$status"
+
+    tmpd=$(mktemp -d -p "${XDG_RUNTIME_DIR:-/tmp}" kp-save.XXXXXX) || fail 1 "Couldn't create a temporary folder"
+    trap 'rm -f "$errf"; rm -rf "$tmpd"' EXIT
+    # The temporary database gets its own random password and a fast KDF;
+    # it only lives until the merge below.
+    tmp_pw=$(python3 -I -c 'import secrets; print(secrets.token_urlsafe(32))')
+    printf '%s\n%s\n' "$tmp_pw" "$tmp_pw" |
+      keepassxc-cli import -q -p -t 100 /dev/fd/3 "$tmpd/change.kdbx" 3< <(printf '%s' "$xml_doc") >/dev/null 2>"$errf" ||
+      fail 1 "Couldn't prepare the change: $(grep -v '^Enter\|^Repeat' "$errf" | head -n1 | cut -c1-200)"
+    unset xml_doc
+
+    # Same naming as KeePassXC's own "backup database before saving".
+    backup="${db%.kdbx}.old.kdbx"
+    [[ $backup == "$db" ]] && backup="$db.old"
+    cp -p -- "$db" "$backup" || fail 1 "Couldn't write the backup $backup"
+
+    # Merge matches entries by UUID and keeps the newer side, which is the
+    # change; the replaced version goes into the entry's history.
+    if [[ -z $pw ]]; then
+      printf '%s\n' "$tmp_pw" | keepassxc-cli merge -q "${opts[@]}" "$db" "$tmpd/change.kdbx" >/dev/null 2>"$errf"
+    else
+      printf '%s\n%s\n' "$pw" "$tmp_pw" | keepassxc-cli merge -q "${opts[@]}" "$db" "$tmpd/change.kdbx" >/dev/null 2>"$errf"
+    fi || report_error
+
+    if [[ $mode == add ]]; then
+      printf '%s\n' "$new_uuid"
+    else
+      python3 -I -c 'import json, os; print(json.loads(os.environ["KP_CHANGE"])["uuid"])'
+    fi
+    ;;
+
   copy)
     [[ -n ${KP_UUID:-} ]] || fail 1 "No entry given"
     case $attr in
@@ -140,6 +203,6 @@ case $cmd in
     ;;
 
   *)
-    fail 1 "Usage: kp-helper list | details | reveal | copy <password|username|url|notes|totp|field> | remember"
+    fail 1 "Usage: kp-helper list | details | reveal | save | generate | copy <password|username|url|notes|totp|field> | remember"
     ;;
 esac

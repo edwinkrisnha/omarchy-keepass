@@ -6,7 +6,12 @@
 #                                  seeds ever leave this script.
 #   kp-helper copy <attr>          Copy an attribute of the entry with UUID
 #                                  $KP_UUID to the clipboard.
-#                                  attr: password|username|url|totp
+#                                  attr: password|username|url|notes|totp,
+#                                  or field (custom attribute $KP_FIELD)
+#   kp-helper details              JSON with the $KP_UUID entry's notes,
+#                                  custom fields, and attachment names.
+#   kp-helper reveal               Print the $KP_UUID entry's password, for
+#                                  the details view's reveal toggle.
 #   kp-helper remember             Save $KP_DB as the last-used database.
 #
 # Inputs come from the environment, never argv, so they don't show up in
@@ -84,10 +89,26 @@ case $cmd in
     ((status[1] == 0)) || fail 1 "Couldn't parse the database export"
     ;;
 
+  details | reveal)
+    [[ -n ${KP_UUID:-} ]] || fail 1 "No entry given"
+    # Same exit-code folding as copy: 100 = keepassxc-cli failed.
+    (
+      if [[ $cmd == details ]]; then
+        kp export -f xml "$db" | xml details
+      else
+        kp export -f xml "$db" | xml get password
+      fi
+      exit $((PIPESTATUS[0] ? 100 : PIPESTATUS[1]))
+    )
+    status=$?
+    ((status == 100)) && report_error
+    exit "$status"
+    ;;
+
   copy)
     [[ -n ${KP_UUID:-} ]] || fail 1 "No entry given"
     case $attr in
-      password | username | url | totp) ;;
+      password | username | url | notes | totp | field) ;;
       *) fail 1 "Unknown attribute: $attr" ;;
     esac
     # Entries are looked up by UUID in the export, so same-named entries
@@ -107,7 +128,7 @@ case $cmd in
     printf '%s' "$value" | wl-copy --sensitive || fail 1 "wl-copy failed"
 
     clear=${KP_CLEAR_SECONDS:-0}
-    if [[ $attr == password || $attr == totp ]] && [[ $clear =~ ^[0-9]+$ ]] && ((clear > 0)); then
+    if [[ $attr == password || $attr == totp || $attr == field ]] && [[ $clear =~ ^[0-9]+$ ]] && ((clear > 0)); then
       # Clear only if the clipboard still holds what we put there. The
       # hash travels by env, not argv.
       KP_HASH=$(printf '%s' "$value" | sha256sum) KP_CLEAR=$clear setsid -f /usr/bin/bash -c '
@@ -119,6 +140,6 @@ case $cmd in
     ;;
 
   *)
-    fail 1 "Usage: kp-helper list | copy <password|username|url|totp> | remember"
+    fail 1 "Usage: kp-helper list | details | reveal | copy <password|username|url|notes|totp|field> | remember"
     ;;
 esac

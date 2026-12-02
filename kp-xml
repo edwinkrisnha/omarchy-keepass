@@ -4,7 +4,11 @@
   kp-xml list        One JSON object per entry: uuid, title, username, url,
                      group, totp (bool). Never passwords, notes, or seeds.
   kp-xml get ATTR    Print one attribute of the entry whose UUID is in
-                     $KP_UUID. ATTR: password|username|url|totp.
+                     $KP_UUID. ATTR: password|username|url|notes|totp, or
+                     field (the custom attribute named in $KP_FIELD).
+  kp-xml details     JSON for the $KP_UUID entry's details view: notes,
+                     last-modified time, attachment names, and custom
+                     attributes (values of protected ones left out).
 
 Entries are addressed by UUID, so entries with the same title in the same
 group (or a "/" in the title) are handled correctly.
@@ -26,7 +30,23 @@ import xml.etree.ElementTree as ET
 
 MAX_ENTRIES = 5000
 MAX_LEN = 300
+MAX_NOTES = 20000
+MAX_FIELDS = 50
+# Attributes the details view shows in their own rows, or not at all.
+STANDARD_KEYS = {"Title", "UserName", "Password", "URL", "Notes", "otp", "TOTP Seed", "TOTP Settings"}
 STEAM_CHARS = "23456789BCDFGHJKMNPQRTVWXY"
+
+
+def protected_keys(entry):
+    return {s.findtext("Key") or "" for s in entry.findall("String")
+            if (s.find("Value") is not None and s.find("Value").get("ProtectInMemory", "").lower() == "true")}
+
+
+def find_entry(entries, want):
+    for e in entries:
+        if e.findtext("UUID") == want:
+            return e
+    return None
 
 
 def strings_of(entry):
@@ -154,7 +174,13 @@ def cmd_get(attr):
             print("This entry's TOTP settings are invalid", file=sys.stderr)
             return 5
     else:
-        key = {"password": "Password", "username": "UserName", "url": "URL"}.get(attr)
+        if attr == "field":
+            key = os.environ.get("KP_FIELD", "")
+            if key in STANDARD_KEYS or key not in f:
+                print("Field not found", file=sys.stderr)
+                return 5
+        else:
+            key = {"password": "Password", "username": "UserName", "url": "URL", "notes": "Notes"}.get(attr)
         if key is None:
             print(f"Unknown attribute: {attr}", file=sys.stderr)
             return 1
@@ -166,17 +192,46 @@ def cmd_get(attr):
     return 0
 
 
+def cmd_details():
+    entries = [e for _, e in load()]
+    entry = find_entry(entries, os.environ.get("KP_UUID", ""))
+    if entry is None:
+        print("Entry not found (was it moved or deleted?)", file=sys.stderr)
+        return 5
+    by_uuid = {e.findtext("UUID"): e for e in entries}
+    f = strings_of(entry)
+    hidden = protected_keys(entry)
+    fields = []
+    for key in sorted(k for k in f if k not in STANDARD_KEYS)[:MAX_FIELDS]:
+        is_protected = key in hidden
+        fields.append({
+            "key": key[:MAX_LEN],
+            "protected": is_protected,
+            "value": "" if is_protected else resolve_refs(f[key], by_uuid)[:MAX_LEN * 4],
+        })
+    attachments = [(b.findtext("Key") or "")[:MAX_LEN] for b in entry.findall("Binary")][:MAX_FIELDS]
+    sys.stdout.write(json.dumps({
+        "notes": resolve_refs(f.get("Notes", ""), by_uuid)[:MAX_NOTES],
+        "modified": entry.findtext("Times/LastModificationTime") or "",
+        "fields": fields,
+        "attachments": attachments,
+    }, ensure_ascii=False) + "\n")
+    return 0
+
+
 def main():
     try:
         if len(sys.argv) >= 2 and sys.argv[1] == "list":
             cmd_list()
             return 0
+        if len(sys.argv) >= 2 and sys.argv[1] == "details":
+            return cmd_details()
         if len(sys.argv) >= 3 and sys.argv[1] == "get":
             return cmd_get(sys.argv[2])
     except ET.ParseError:
         print("Couldn't parse the database export", file=sys.stderr)
         return 1
-    print("Usage: kp-xml list | get <password|username|url|totp>", file=sys.stderr)
+    print("Usage: kp-xml list | details | get <password|username|url|notes|totp|field>", file=sys.stderr)
     return 1
 
 

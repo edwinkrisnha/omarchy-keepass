@@ -37,16 +37,30 @@ Type to search instead: each word must match the title, username, URL, or group.
 
 | Key | Action |
 |---|---|
-| Enter or click | Copy password, or open/close a group |
+| Click, Tab, or → on an entry | Open its details |
+| Enter | Copy password, or open/close a group |
 | Shift+Enter | Copy username |
-| Ctrl+T | Copy TOTP code |
 | Ctrl+O | Open the URL (http/https only; other URLs are copied) |
 | Up/Down, Ctrl+J/K, Ctrl+N/P, PgUp/PgDn | Move the selection |
 | Right / Left | Expand a group or step into it / collapse it or go to its parent |
 | Ctrl+L | Lock |
 | Esc | Clear the search, then close |
 
-The selected or hovered entry also shows buttons for these actions. The header has expand-all/collapse-all, reload, and lock buttons.
+The selected or hovered entry also shows buttons for these actions.
+
+### Details
+
+An entry's details show its username, password (hidden), TOTP, URL, custom attributes, attachment names, notes, and last-modified time, each with a copy button. Notes are selectable text. Protected custom attributes, such as a PIN, are hidden and can only be copied.
+
+| Key | Action |
+|---|---|
+| Ctrl+R | Show or hide the password (it hides again after 30 seconds) |
+| Enter / Shift+Enter | Copy password / username |
+| Ctrl+O | Open URL |
+| Up/Down | Scroll |
+| Esc, ←, Backspace | Back to the list |
+
+Notes, custom attributes, and a revealed password load only when you open an entry. They're cleared when you go back, close the panel, or lock. The header has expand-all/collapse-all, reload, and lock buttons.
 
 ### Hotkey and IPC
 
@@ -89,7 +103,7 @@ You can also set them from the command line, for example `omarchy bar set edwin.
 
 - While the database is unlocked, the shell process holds the master password in memory. Locking, auto-lock, or a failed reload clears it. Every action reopens the database with `keepassxc-cli`, which runs the key derivation function again. With strong KDF settings, each copy can take about a second.
 - The master password goes to `keepassxc-cli` on stdin and to the helper script through an environment variable, so it never appears in process arguments (`ps`).
-- When the database opens, `kp-helper` and `kp-xml` turn the XML export into entry metadata: UUID, title, username, URL, group, and whether the entry has TOTP. Passwords, notes, and TOTP seeds never reach the shell. When you copy one, the helper exports the database again and takes just that field from the entry with that UUID. TOTP codes are computed locally from the entry's `otp` URI or legacy `TOTP Seed`/`TOTP Settings`, including Steam codes.
+- When the database opens, `kp-helper` and `kp-xml` turn the XML export into entry metadata: UUID, title, username, URL, group, and whether the entry has TOTP. Passwords, notes, and TOTP seeds don't reach the shell then; notes and unprotected custom attributes load only for an entry whose details you open, and a password only when you reveal it. When you copy one, the helper exports the database again and takes just that field from the entry with that UUID. TOTP codes are computed locally from the entry's `otp` URI or legacy `TOTP Seed`/`TOTP Settings`, including Steam codes.
 - Copied secrets are marked with `wl-copy --sensitive`. Omarchy's clipboard history and other managers that respect that hint don't record them.
 - The widget displays all database text as plain text, and notification bodies are markup-escaped.
 - The panel is read-only: it can't add, edit, or delete entries. Use KeePassXC for that.

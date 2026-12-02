@@ -39,6 +39,15 @@ Item {
   // Group path -> true for expanded groups in the tree view.
   property var expanded: ({})
 
+  // Details view. Notes and unprotected custom fields load when it opens;
+  // the password only when revealed. All of it is dropped when the view
+  // closes, the panel closes, or the database locks.
+  property var detailEntry: null
+  property var detailData: null
+  property string detailError: ""
+  property string revealedPassword: ""
+  readonly property bool showingDetails: unlocked && detailEntry !== null
+
   readonly property int maxResults: 500
   readonly property int rowHeight: Style.space(30)
   readonly property int indentStep: Style.space(16)
@@ -170,6 +179,7 @@ Item {
 
   function close() {
     root.opened = false
+    root.closeDetails()
   }
 
   function toggle() {
@@ -179,7 +189,8 @@ Item {
 
   function focusInput() {
     if (!root.opened) return
-    if (root.unlocked) filterField.forceActiveFocus()
+    if (root.showingDetails) detailKeys.forceActiveFocus()
+    else if (root.unlocked) filterField.forceActiveFocus()
     else if (root.databasePath === "") databaseField.forceActiveFocus()
     else passwordField.forceActiveFocus()
   }
@@ -249,7 +260,8 @@ Item {
   // to the parent group.
   function expandSelected() {
     var row = root.selectedRow
-    if (!row || row.kind !== "group") return
+    if (!row) return
+    if (row.kind === "entry") { root.openDetails(row.entry); return }
     if (!row.open) root.toggleGroup(row.path)
     else root.select(root.selectedIndex + 1)
   }
@@ -272,6 +284,84 @@ Item {
     if (!row) return
     if (row.kind === "group") root.toggleGroup(row.path)
     else root.copy(row.entry, shift ? "username" : "password")
+  }
+
+  // ── Details view ─────────────────────────────────────────────────────
+  function openDetails(entry) {
+    if (!entry) return
+    root.touch()
+    root.closeDetails()
+    root.detailEntry = entry
+    root.errorText = ""
+    detailProc.running = false
+    detailProc.environment = root.helperEnv({ KP_UUID: entry.uuid })
+    detailProc.running = true
+    Qt.callLater(root.focusInput)
+  }
+
+  function closeDetails() {
+    root.detailEntry = null
+    root.detailData = null
+    root.detailError = ""
+    root.revealedPassword = ""
+    detailProc.environment = ({})
+    revealProc.environment = ({})
+    revealTimer.stop()
+    Qt.callLater(root.focusInput)
+  }
+
+  function finishDetails(exitCode) {
+    detailProc.environment = ({})
+    if (!root.detailEntry) return
+    if (exitCode !== 0) {
+      var detail = String(detailErr.text || "").trim().split("\n")[0].slice(0, 200)
+      root.detailError = exitCode === 5 && detail !== "" ? detail : root.errorFor(exitCode, detailErr.text)
+      return
+    }
+    try {
+      var d = JSON.parse(String(detailOut.text || "").trim().split("\n")[0])
+      var fields = Array.isArray(d.fields) ? d.fields.slice(0, 50) : []
+      root.detailData = {
+        notes: String(d.notes || "").slice(0, 20000),
+        modified: String(d.modified || ""),
+        attachments: Array.isArray(d.attachments) ? d.attachments.slice(0, 50).map(function(a) { return String(a).slice(0, 300) }) : [],
+        fields: fields.map(function(f) {
+          return { key: String(f.key || "").slice(0, 300), protected: f.protected === true, value: String(f.value || "").slice(0, 1200) }
+        })
+      }
+    } catch (e) {
+      root.detailError = strings.t("details.error")
+    }
+  }
+
+  function toggleReveal() {
+    if (!root.detailEntry) return
+    root.touch()
+    if (root.revealedPassword !== "") {
+      root.revealedPassword = ""
+      revealTimer.stop()
+      return
+    }
+    if (revealProc.running) return
+    revealProc.environment = root.helperEnv({ KP_UUID: root.detailEntry.uuid })
+    revealProc.running = true
+  }
+
+  function finishReveal(exitCode) {
+    revealProc.environment = ({})
+    var value = String(revealOut.text || "")
+    if (exitCode === 0 && root.detailEntry) {
+      root.revealedPassword = value.slice(0, 1000)
+      revealTimer.restart()
+    } else if (exitCode !== 0) {
+      root.detailError = exitCode === 5 ? strings.t("details.noPassword") : root.errorFor(exitCode, revealErr.text)
+    }
+  }
+
+  function formatModified(iso) {
+    var d = new Date(iso)
+    if (isNaN(d.getTime())) return ""
+    return d.toLocaleString(Qt.locale(Commons.I18n.formatLocale), Locale.ShortFormat)
   }
 
   // ── Helpers ──────────────────────────────────────────────────────────
@@ -392,6 +482,7 @@ Item {
     root.unlocked = false
     root.entries = []
     root.expanded = ({})
+    root.closeDetails()
     root.filterText = ""
     root.errorText = ""
     passwordField.text = ""
@@ -406,27 +497,32 @@ Item {
   property string pendingAttr: ""
   property string pendingLabel: ""
 
-  function copy(entry, attr) {
+  property string pendingField: ""
+
+  // attr: password|username|url|notes|totp, or "field" with the custom
+  // attribute's name in `field`.
+  function copy(entry, attr, field) {
     if (!entry || entry.uuid === "" || copyProc.running) return
     root.touch()
     root.errorText = ""
     root.pendingAttr = attr
+    root.pendingField = field || ""
     root.pendingLabel = root.entryLabel(entry)
     copyProc.command = ["/usr/bin/timeout", "30", "/usr/bin/bash", root.helperPath, "copy", attr]
-    copyProc.environment = root.helperEnv({ KP_UUID: entry.uuid })
+    copyProc.environment = root.helperEnv({ KP_UUID: entry.uuid, KP_FIELD: field || "" })
     copyProc.running = true
   }
 
   function finishCopy(exitCode) {
     copyProc.environment = ({})
-    var label = strings.t("attr." + root.pendingAttr)
+    var label = root.pendingAttr === "field" ? root.pendingField : strings.t("attr." + root.pendingAttr)
     if (exitCode !== 0) {
       var detail = String(copyErr.text || "").trim().split("\n")[0].slice(0, 200)
       root.errorText = strings.t("error.copy").arg(
         exitCode === 5 && detail !== "" ? detail : root.errorFor(exitCode, copyErr.text))
       return
     }
-    var secret = root.pendingAttr === "password" || root.pendingAttr === "totp"
+    var secret = root.pendingAttr === "password" || root.pendingAttr === "totp" || root.pendingAttr === "field"
     root.notify(strings.t("notify.copied").arg(label),
       secret && root.clipboardSeconds > 0
         ? strings.t("notify.clears").arg(root.pendingLabel).arg(root.clipboardSeconds)
@@ -478,6 +574,29 @@ Item {
   }
 
   Process {
+    id: detailProc
+    command: ["/usr/bin/timeout", "60", "/usr/bin/bash", root.helperPath, "details"]
+    stdout: StdioCollector { id: detailOut }
+    stderr: StdioCollector { id: detailErr }
+    onExited: function(exitCode) { root.finishDetails(exitCode) }
+  }
+
+  Process {
+    id: revealProc
+    command: ["/usr/bin/timeout", "60", "/usr/bin/bash", root.helperPath, "reveal"]
+    stdout: StdioCollector { id: revealOut }
+    stderr: StdioCollector { id: revealErr }
+    onExited: function(exitCode) { root.finishReveal(exitCode) }
+  }
+
+  // A revealed password hides itself again after 30s.
+  Timer {
+    id: revealTimer
+    interval: 30000
+    onTriggered: root.revealedPassword = ""
+  }
+
+  Process {
     id: pickProc
     command: ["/usr/bin/python3", "-I", root.pickerPath]
     stdout: StdioCollector { id: pickOut }
@@ -505,13 +624,67 @@ Item {
     font.pixelSize: Style.font.body
   }
 
+  // One "Label  value  [buttons]" line of the details view. Children
+  // become the row's action buttons.
+  component DetailRow: Item {
+    id: detailRow
+    property string label: ""
+    property string value: ""
+    property bool dim: false
+    default property alias actions: detailActions.data
+
+    width: parent ? parent.width : 0
+    implicitHeight: Math.max(root.rowHeight, detailValue.implicitHeight + Style.space(10))
+    height: visible ? implicitHeight : 0
+
+    Rectangle {
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.bottom: parent.bottom
+      height: 1
+      color: Util.alpha(root.foreground, 0.08)
+    }
+
+    RowLayout {
+      anchors.fill: parent
+      anchors.leftMargin: Style.space(4)
+      spacing: Style.space(8)
+
+      PlainText {
+        Layout.preferredWidth: Style.space(96)
+        Layout.alignment: Qt.AlignVCenter
+        text: detailRow.label
+        color: root.muted
+        elide: Text.ElideRight
+      }
+
+      PlainText {
+        id: detailValue
+        Layout.fillWidth: true
+        Layout.alignment: Qt.AlignVCenter
+        text: detailRow.value !== "" ? detailRow.value : "\u2014"
+        color: detailRow.dim || detailRow.value === "" ? root.muted : root.foreground
+        font.pixelSize: Style.font.subtitle
+        wrapMode: Text.WrapAnywhere
+        maximumLineCount: 3
+        elide: Text.ElideRight
+      }
+
+      Row {
+        id: detailActions
+        Layout.alignment: Qt.AlignVCenter
+        spacing: Style.space(1)
+      }
+    }
+  }
+
   KeyboardPanel {
     id: popupPanel
     anchorItem: root.anchorItem
     owner: root.host || root
     bar: root.bar
     open: root.opened
-    focusTarget: root.unlocked ? filterField : passwordField
+    focusTarget: root.showingDetails ? detailKeys : (root.unlocked ? filterField : passwordField)
     contentWidth: popupPanel.fittedContentWidth(Style.space(480))
     contentHeight: popupPanel.fittedContentHeight(column.implicitHeight, Style.space(640))
 
@@ -664,7 +837,7 @@ Item {
       // ── Unlocked: search + tree/results ──
       TextField {
         id: filterField
-        visible: root.unlocked
+        visible: root.unlocked && !root.showingDetails
         width: parent.width
         text: root.filterText
         placeholderText: strings.t("field.filter")
@@ -683,14 +856,15 @@ Item {
             root.select(root.selectedIndex + Math.max(1, Math.floor(entryList.height / root.rowHeight) - 1))
           } else if (event.key === Qt.Key_PageUp) {
             root.select(root.selectedIndex - Math.max(1, Math.floor(entryList.height / root.rowHeight) - 1))
-          } else if (!root.searching && event.key === Qt.Key_Right) {
+          } else if (event.key === Qt.Key_Tab) {
+            if (root.selectedEntry) root.openDetails(root.selectedEntry)
+            else if (root.selectedRow) root.toggleGroup(root.selectedRow.path)
+          } else if (event.key === Qt.Key_Right && (!root.searching || filterField.cursorPosition === filterField.text.length)) {
             root.expandSelected()
           } else if (!root.searching && event.key === Qt.Key_Left) {
             root.collapseSelected()
           } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
             root.activate(root.selectedRow, shift)
-          } else if (ctrl && event.key === Qt.Key_T) {
-            if (root.selectedEntry && root.selectedEntry.totp) root.copy(root.selectedEntry, "totp")
           } else if (ctrl && event.key === Qt.Key_O) {
             root.openUrl(root.selectedEntry)
           } else if (ctrl && event.key === Qt.Key_L) {
@@ -703,7 +877,7 @@ Item {
       }
 
       PlainText {
-        visible: root.unlocked && root.entries.length === 0 && !root.busy
+        visible: root.unlocked && !root.showingDetails && root.entries.length === 0 && !root.busy
         width: parent.width
         topPadding: Style.space(16)
         bottomPadding: Style.space(16)
@@ -713,7 +887,7 @@ Item {
       }
 
       PlainText {
-        visible: root.unlocked && root.searching && root.searchRows.length === 0
+        visible: root.unlocked && !root.showingDetails && root.searching && root.searchRows.length === 0
         width: parent.width
         topPadding: Style.space(16)
         bottomPadding: Style.space(16)
@@ -724,7 +898,7 @@ Item {
       }
 
       PlainText {
-        visible: root.unlocked && root.searching && root.searchRows.length > 0
+        visible: root.unlocked && !root.showingDetails && root.searching && root.searchRows.length > 0
         width: parent.width
         text: root.searchRows.length > root.maxResults
           ? strings.tn("results.capped", root.searchRows.length).arg(Commons.I18n.formatNumber(root.maxResults)).arg(Commons.I18n.formatNumber(root.searchRows.length))
@@ -735,7 +909,7 @@ Item {
 
       ListView {
         id: entryList
-        visible: root.unlocked && root.rows.length > 0
+        visible: root.unlocked && !root.showingDetails && root.rows.length > 0
         width: parent.width
         height: Math.min(root.rows.length * root.rowHeight, Style.space(440))
         clip: true
@@ -745,12 +919,272 @@ Item {
         cacheBuffer: root.rowHeight * 10
       }
 
+      // ── Details view ──
+      Column {
+        id: detailView
+        visible: root.showingDetails
+        width: parent.width
+        spacing: Style.space(8)
+
+        readonly property var entry: root.detailEntry || ({ uuid: "", title: "", username: "", url: "", group: "", totp: false })
+        readonly property bool webUrl: /^https?:\/\//i.test(String(entry.url).trim())
+
+        // Invisible key target: the details view has no text field to own
+        // the keyboard.
+        Item {
+          id: detailKeys
+          width: 0
+          height: 0
+          Keys.onPressed: function(event) {
+            var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+            var shift = (event.modifiers & Qt.ShiftModifier) !== 0
+            var entry = root.detailEntry
+            if (event.key === Qt.Key_Escape || event.key === Qt.Key_Left || event.key === Qt.Key_Backspace) {
+              root.closeDetails()
+            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+              root.copy(entry, shift ? "username" : "password")
+            } else if (ctrl && event.key === Qt.Key_O) {
+              root.openUrl(entry)
+            } else if (ctrl && event.key === Qt.Key_R) {
+              root.toggleReveal()
+            } else if (ctrl && event.key === Qt.Key_L) {
+              root.lock()
+            } else if (event.key === Qt.Key_Down || event.key === Qt.Key_J) {
+              detailFlick.contentY = Math.min(detailFlick.contentY + root.rowHeight, Math.max(0, detailFlick.contentHeight - detailFlick.height))
+            } else if (event.key === Qt.Key_Up || event.key === Qt.Key_K) {
+              detailFlick.contentY = Math.max(0, detailFlick.contentY - root.rowHeight)
+            } else {
+              return
+            }
+            event.accepted = true
+          }
+        }
+
+        RowLayout {
+          width: parent.width
+          spacing: Style.space(8)
+
+          PanelActionButton {
+            iconText: "\uf060"
+            tooltipText: strings.t("details.back")
+            foreground: root.foreground
+            onClicked: root.closeDetails()
+          }
+
+          Column {
+            Layout.fillWidth: true
+            spacing: Style.space(1)
+
+            PlainText {
+              width: parent.width
+              text: detailView.entry.title
+              font.pixelSize: Style.font.title
+              font.bold: true
+              elide: Text.ElideRight
+            }
+
+            PlainText {
+              width: parent.width
+              text: "\uf07b  " + (detailView.entry.group !== "" ? detailView.entry.group : strings.t("details.topLevel"))
+              color: root.muted
+              font.pixelSize: Style.font.caption
+              elide: Text.ElideMiddle
+            }
+          }
+        }
+
+        Flickable {
+          id: detailFlick
+          width: parent.width
+          height: Math.min(detailFields.implicitHeight, Style.space(420))
+          contentWidth: width
+          contentHeight: detailFields.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          interactive: contentHeight > height
+
+          Column {
+            id: detailFields
+            width: detailFlick.width
+            spacing: 0
+
+            DetailRow {
+              label: strings.t("attr.username")
+              value: detailView.entry.username
+
+              PanelActionButton {
+                visible: detailView.entry.username !== ""
+                iconText: "\uf0c5"
+                tooltipText: strings.t("action.copyUsername")
+                foreground: root.foreground
+                enabled: !copyProc.running
+                onClicked: root.copy(root.detailEntry, "username")
+              }
+            }
+
+            DetailRow {
+              label: strings.t("attr.password")
+              value: root.revealedPassword !== "" ? root.revealedPassword
+                : revealProc.running ? "\u2026" : "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022"
+              dim: root.revealedPassword === ""
+
+              PanelActionButton {
+                iconText: root.revealedPassword !== "" ? "\uf070" : "\uf06e"
+                tooltipText: root.revealedPassword !== "" ? strings.t("details.hide") : strings.t("details.reveal")
+                foreground: root.foreground
+                enabled: !revealProc.running
+                onClicked: root.toggleReveal()
+              }
+
+              PanelActionButton {
+                iconText: "\uf0c5"
+                tooltipText: strings.t("action.copyPassword")
+                foreground: root.foreground
+                enabled: !copyProc.running
+                onClicked: root.copy(root.detailEntry, "password")
+              }
+            }
+
+            DetailRow {
+              visible: detailView.entry.totp
+              label: strings.t("attr.totp")
+              value: strings.t("details.totpHint")
+              dim: true
+
+              PanelActionButton {
+                iconText: "\uf0c5"
+                tooltipText: strings.t("action.copyTotp")
+                foreground: root.foreground
+                enabled: !copyProc.running
+                onClicked: root.copy(root.detailEntry, "totp")
+              }
+            }
+
+            DetailRow {
+              label: strings.t("attr.url")
+              value: detailView.entry.url
+
+              PanelActionButton {
+                visible: detailView.webUrl
+                iconText: "\uf0ac"
+                tooltipText: strings.t("action.openUrl")
+                foreground: root.foreground
+                onClicked: root.openUrl(root.detailEntry)
+              }
+
+              PanelActionButton {
+                visible: detailView.entry.url !== ""
+                iconText: "\uf0c5"
+                tooltipText: strings.t("details.copyUrl")
+                foreground: root.foreground
+                enabled: !copyProc.running
+                onClicked: root.copy(root.detailEntry, "url")
+              }
+            }
+
+            Repeater {
+              model: root.detailData ? root.detailData.fields : []
+
+              DetailRow {
+                required property var modelData
+                label: modelData.key
+                value: modelData.protected ? "\u2022\u2022\u2022\u2022\u2022\u2022" : modelData.value
+                dim: modelData.protected
+
+                PanelActionButton {
+                  visible: modelData.protected || modelData.value !== ""
+                  iconText: "\uf0c5"
+                  tooltipText: strings.t("details.copyField").arg(modelData.key)
+                  foreground: root.foreground
+                  enabled: !copyProc.running
+                  onClicked: root.copy(root.detailEntry, "field", modelData.key)
+                }
+              }
+            }
+
+            DetailRow {
+              visible: root.detailData !== null && root.detailData.attachments.length > 0
+              label: strings.t("details.attachments")
+              value: root.detailData ? root.detailData.attachments.join(", ") : ""
+            }
+
+            // Notes: selectable, multi-line, plain text.
+            Item {
+              width: parent.width
+              height: Style.space(8)
+            }
+
+            RowLayout {
+              width: parent.width
+              spacing: Style.space(6)
+
+              PlainText {
+                Layout.fillWidth: true
+                text: strings.t("attr.notes")
+                color: root.muted
+                font.pixelSize: Style.font.body
+              }
+
+              PanelActionButton {
+                visible: root.detailData !== null && root.detailData.notes !== ""
+                iconText: "\uf0c5"
+                tooltipText: strings.t("details.copyNotes")
+                foreground: root.foreground
+                enabled: !copyProc.running
+                onClicked: root.copy(root.detailEntry, "notes")
+              }
+            }
+
+            Rectangle {
+              width: parent.width
+              implicitHeight: notesText.implicitHeight + Style.space(12)
+              height: implicitHeight
+              radius: Style.cornerRadius
+              color: Util.alpha(root.foreground, 0.05)
+              border.color: Util.alpha(root.foreground, 0.10)
+              border.width: 1
+
+              TextEdit {
+                id: notesText
+                anchors.fill: parent
+                anchors.margins: Style.space(6)
+                readOnly: true
+                selectByMouse: true
+                textFormat: TextEdit.PlainText
+                wrapMode: TextEdit.Wrap
+                text: root.detailError !== "" ? root.detailError
+                  : root.detailData === null ? strings.t("details.loading")
+                  : root.detailData.notes !== "" ? root.detailData.notes
+                  : strings.t("details.noNotes")
+                color: root.detailError !== "" ? Color.urgent
+                  : root.detailData !== null && root.detailData.notes !== "" ? root.foreground : root.muted
+                selectionColor: Util.alpha(Color.accent, 0.35)
+                selectedTextColor: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+                Keys.onEscapePressed: root.closeDetails()
+              }
+            }
+
+            PlainText {
+              visible: root.detailData !== null && root.formatModified(root.detailData.modified) !== ""
+              width: parent.width
+              topPadding: Style.space(6)
+              text: root.detailData ? strings.t("details.modified").arg(root.formatModified(root.detailData.modified)) : ""
+              color: root.muted
+              font.pixelSize: Style.font.caption
+            }
+          }
+        }
+      }
+
       PlainText {
         visible: root.unlocked && root.entries.length > 0
         width: parent.width
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.WordWrap
-        text: root.searching ? strings.t("hint.search") : strings.t("hint.tree")
+        text: root.showingDetails ? strings.t("hint.details")
+          : root.searching ? strings.t("hint.search") : strings.t("hint.tree")
         color: root.muted
         font.pixelSize: Style.font.caption
       }
@@ -800,7 +1234,8 @@ Item {
         cursorShape: Qt.PointingHandCursor
         onClicked: {
           root.selectedIndex = rowItem.index
-          root.activate(rowItem.modelData, false)
+          if (rowItem.isGroup) root.toggleGroup(rowItem.modelData.path)
+          else root.openDetails(rowItem.entry)
         }
       }
 

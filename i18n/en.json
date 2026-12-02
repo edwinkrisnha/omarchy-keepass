@@ -18,7 +18,7 @@
   "action.refresh": "Reload database",
   "action.copyUsername": "Copy username (Shift+Enter)",
   "action.copyPassword": "Copy password (Enter)",
-  "action.copyTotp": "Copy TOTP code (Ctrl+T)",
+  "action.copyTotp": "Copy TOTP code",
   "action.openUrl": "Open URL (Ctrl+O)",
   "empty.none": "This database has no entries.",
   "empty.nomatch": "No entries match “%1”.",
@@ -48,6 +48,22 @@
     "one": "Showing %1 of %2 match — refine your search",
     "other": "Showing %1 of %2 matches — refine your search"
   },
-  "hint.tree": "Enter: password / open group · Shift+Enter: username · ←/→: fold · Ctrl+T: TOTP · Ctrl+O: URL · Ctrl+L: lock",
-  "hint.search": "Enter: password · Shift+Enter: username · Ctrl+T: TOTP · Ctrl+O: URL · Esc: clear search"
+  "hint.tree": "Enter: password / open group · Tab or →: details · Shift+Enter: username · ←: fold · Ctrl+L: lock",
+  "hint.search": "Enter: password · Tab: details · Shift+Enter: username · Ctrl+O: URL · Esc: clear search",
+  "attr.notes": "Notes",
+  "details.back": "Back to list (Esc)",
+  "details.topLevel": "Top level",
+  "details.reveal": "Show password (Ctrl+R)",
+  "details.hide": "Hide password (Ctrl+R)",
+  "details.totpHint": "Copy to get the current code",
+  "details.copyUrl": "Copy URL",
+  "details.copyField": "Copy %1",
+  "details.copyNotes": "Copy notes",
+  "details.attachments": "Attachments",
+  "details.loading": "Loading notes…",
+  "details.noNotes": "No notes",
+  "details.modified": "Last modified %1",
+  "details.error": "Couldn't read this entry's details.",
+  "details.noPassword": "This entry has no password.",
+  "hint.details": "Enter: password · Shift+Enter: username · Ctrl+R: show password · Ctrl+O: URL · Esc: back"
 }

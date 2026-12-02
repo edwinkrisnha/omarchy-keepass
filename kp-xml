@@ -14,7 +14,10 @@
                      JSON in $KP_CHANGE: {"mode": "edit", "uuid", ...} or
                      {"mode": "add", "group" (group UUID), "uuid" (new)},
                      plus any of title, username, password, url, notes.
-                     Fields left out stay as they are.
+                     Fields left out stay as they are. {"mode": "recycle",
+                     "uuid"} moves the entry into the Recycle Bin instead.
+  kp-xml delete-plan How the $KP_UUID entry can be deleted (see
+                     delete_plan), as JSON.
 
 `list` also prints one {"kind": "group", "uuid", "path"} line per group
 (the root group has path ""), so empty groups can be chosen too.
@@ -225,8 +228,51 @@ def cmd_get(attr):
     return 0
 
 
+NO_UUID = "AAAAAAAAAAAAAAAAAAAAAA=="
+
+
+def delete_plan(root, top, skip, entry):
+    """How to delete an entry, as {"method", "permanent", "path"}:
+
+    recycle  The Recycle Bin group exists: move the entry there with a
+             merge (by UUID, so it's safe for entries that share a title).
+    rm       Otherwise, if keepassxc-cli can address the entry by a unique
+             group/title path: `keepassxc-cli rm`, which creates the Recycle
+             Bin when it's enabled, or deletes permanently when it's off.
+    refuse   Neither: leave it to KeePassXC.
+    """
+    meta = root.find("Meta")
+    enabled = meta is not None and (meta.findtext("RecycleBinEnabled") or "").lower() == "true"
+    if enabled and skip and skip != NO_UUID:
+        for _, g in walk_groups(top, [], None):
+            if g.findtext("UUID") == skip:
+                return {"method": "recycle", "permanent": False, "path": ""}
+    path = None
+    counts = {}
+    for group_path, e in walk(top, [], skip):
+        title = strings_of(e).get("Title", "")
+        key = "/" + "/".join(group_path + [title])
+        counts[key] = counts.get(key, 0) + 1
+        if e is entry:
+            path = key if title and "/" not in title and all("/" not in g for g in group_path) else None
+    if path is not None and counts.get(path) == 1:
+        return {"method": "rm", "permanent": not enabled, "path": path}
+    return {"method": "refuse", "permanent": False, "path": ""}
+
+
+def cmd_delete_plan():
+    root, top, skip = parse()
+    entry = find_entry([e for _, e in walk(top, [], skip)], os.environ.get("KP_UUID", ""))
+    if entry is None:
+        print("Entry not found (was it moved or deleted?)", file=sys.stderr)
+        return 5
+    sys.stdout.write(json.dumps(delete_plan(root, top, skip, entry)) + "\n")
+    return 0
+
+
 def cmd_details():
-    entries = [e for _, e in load()]
+    root, top, skip = parse()
+    entries = [e for _, e in walk(top, [], skip)]
     entry = find_entry(entries, os.environ.get("KP_UUID", ""))
     if entry is None:
         print("Entry not found (was it moved or deleted?)", file=sys.stderr)
@@ -248,6 +294,7 @@ def cmd_details():
         "modified": entry.findtext("Times/LastModificationTime") or "",
         "fields": fields,
         "attachments": attachments,
+        "delete": delete_plan(root, top, skip, entry),
     }, ensure_ascii=False) + "\n")
     return 0
 
@@ -282,7 +329,7 @@ def cmd_apply():
     except ValueError:
         print("Invalid change", file=sys.stderr)
         return 1
-    if not isinstance(change, dict) or change.get("mode") not in ("edit", "add"):
+    if not isinstance(change, dict) or change.get("mode") not in ("edit", "add", "recycle"):
         print("Invalid change", file=sys.stderr)
         return 1
     for field, limit in FIELD_LIMITS.items():
@@ -295,6 +342,32 @@ def cmd_apply():
 
     root, top, skip = parse()
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    if change["mode"] == "recycle":
+        bin_group = None
+        for _, g in walk_groups(top, [], None):
+            if skip and g.findtext("UUID") == skip:
+                bin_group = g
+                break
+        parents = {c: p for p in top.iter("Group") for c in p.findall("Entry")}
+        entry = find_entry(list(parents), str(change.get("uuid", "")))
+        if bin_group is None or entry is None or parents[entry] is bin_group:
+            print("Entry not found (was it moved or deleted?)" if entry is None else "No Recycle Bin to move it to", file=sys.stderr)
+            return 5
+        parents[entry].remove(entry)
+        index = next((i for i, c in enumerate(list(bin_group)) if c.tag == "Group"), len(bin_group))
+        bin_group.insert(index, entry)
+        # A newer LocationChanged is what makes the merge move it, as
+        # KeePassXC's own recycling does; the entry itself is unchanged.
+        times = entry.find("Times")
+        if times is None:
+            times = ET.SubElement(entry, "Times")
+        moved = times.find("LocationChanged")
+        if moved is None:
+            moved = ET.SubElement(times, "LocationChanged")
+        moved.text = now
+        sys.stdout.buffer.write(ET.tostring(root, encoding="utf-8", xml_declaration=True))
+        return 0
 
     if change["mode"] == "edit":
         entry = find_entry([e for _, e in walk(top, [], skip)], str(change.get("uuid", "")))
@@ -355,6 +428,8 @@ def main():
             return 0
         if len(sys.argv) >= 2 and sys.argv[1] == "apply":
             return cmd_apply()
+        if len(sys.argv) >= 2 and sys.argv[1] == "delete-plan":
+            return cmd_delete_plan()
         if len(sys.argv) >= 2 and sys.argv[1] == "details":
             return cmd_details()
         if len(sys.argv) >= 3 and sys.argv[1] == "get":
@@ -362,7 +437,7 @@ def main():
     except ET.ParseError:
         print("Couldn't parse the database export", file=sys.stderr)
         return 1
-    print("Usage: kp-xml list | details | apply | get <password|username|url|notes|totp|field>", file=sys.stderr)
+    print("Usage: kp-xml list | details | apply | delete-plan | get <password|username|url|notes|totp|field>", file=sys.stderr)
     return 1
 
 

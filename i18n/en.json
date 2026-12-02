@@ -65,7 +65,7 @@
   "details.modified": "Last modified %1",
   "details.error": "Couldn't read this entry's details.",
   "details.noPassword": "This entry has no password.",
-  "hint.details": "Enter: password · Shift+Enter: username · Ctrl+R: show password · E: edit · Ctrl+O: URL · Esc: back",
+  "hint.details": "Enter: password · Shift+Enter: username · Ctrl+R: show password · E: edit · Del: delete · Esc: back",
   "settings.open": "Settings",
   "settings.close": "Close settings (Esc)",
   "settings.section.database": "Database",
@@ -110,5 +110,16 @@
   "editor.backupNote": "The previous file is kept as %1. If KeePassXC has this database open with unsaved changes, save them there first.",
   "notify.saved": "Entry saved",
   "notify.added": "Entry added",
-  "hint.editor": "Tab: next field · Ctrl+S: save · Esc: cancel"
+  "hint.editor": "Tab: next field · Ctrl+S: save · Esc: cancel",
+  "delete.button": "Delete entry (Del)",
+  "delete.confirmRecycle": "Move “%1” to the Recycle Bin?",
+  "delete.confirmPermanent": "Delete “%1” permanently? This database has the Recycle Bin turned off.",
+  "delete.refuse": "This entry shares its title with another in the same group, and the database has no Recycle Bin yet, so it can't be deleted safely here. Delete it in KeePassXC.",
+  "delete.cancel": "Cancel",
+  "delete.confirmButton": "Move to Recycle Bin",
+  "delete.confirmButtonPermanent": "Delete permanently",
+  "delete.deleting": "Deleting…",
+  "delete.failed": "Couldn't delete: %1",
+  "notify.recycled": "Moved to Recycle Bin",
+  "notify.deleted": "Entry deleted"
 }

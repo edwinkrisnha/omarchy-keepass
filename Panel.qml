@@ -63,6 +63,7 @@ Item {
   property var detailData: null
   property string detailError: ""
   property string revealedPassword: ""
+  property bool confirmDelete: false
   readonly property bool showingDetails: unlocked && detailEntry !== null && !showingSettings && !showingEditor
   property bool showingSettings: false
   property bool showingEditor: false
@@ -483,6 +484,7 @@ Item {
   }
 
   function closeDetails() {
+    root.confirmDelete = false
     root.detailEntry = null
     root.detailData = null
     root.detailError = ""
@@ -508,6 +510,8 @@ Item {
         notes: String(d.notes || "").slice(0, 20000),
         modified: String(d.modified || ""),
         attachments: Array.isArray(d.attachments) ? d.attachments.slice(0, 50).map(function(a) { return String(a).slice(0, 300) }) : [],
+        deleteMethod: d.delete && typeof d.delete.method === "string" ? d.delete.method : "refuse",
+        deletePermanent: !!(d.delete && d.delete.permanent === true),
         fields: fields.map(function(f) {
           return { key: String(f.key || "").slice(0, 300), protected: f.protected === true, value: String(f.value || "").slice(0, 1200) }
         })
@@ -515,6 +519,42 @@ Item {
     } catch (e) {
       root.detailError = strings.t("details.error")
     }
+  }
+
+  // ── Delete ───────────────────────────────────────────────────────────
+  // kp-helper delete moves the entry to the Recycle Bin by UUID when there
+  // is one, or uses keepassxc-cli rm on a unique path (which recycles, or
+  // deletes for good when the bin is off). details carries the plan so the
+  // confirmation can say which.
+  function askDelete() {
+    if (!root.detailData || deleteProc.running) return
+    root.touch()
+    root.errorText = ""
+    root.confirmDelete = true
+  }
+
+  function deleteEntry() {
+    var e = root.detailEntry
+    if (!e || deleteProc.running || !root.detailData || root.detailData.deleteMethod === "refuse") return
+    root.touch()
+    deleteProc.environment = root.helperEnv({ KP_UUID: e.uuid })
+    deleteProc.running = true
+  }
+
+  function finishDelete(exitCode) {
+    deleteProc.environment = ({})
+    root.confirmDelete = false
+    var label = root.detailEntry ? root.entryLabel(root.detailEntry) : ""
+    if (exitCode !== 0) {
+      var detail = String(deleteErr.text || "").trim().split("\n")[0].slice(0, 300)
+      root.errorText = strings.t("delete.failed").arg(
+        exitCode === 2 || exitCode === 3 || exitCode === 4 || exitCode === 124 ? root.errorFor(exitCode, deleteErr.text) : (detail || ("exit " + exitCode)))
+      return
+    }
+    var result = String(deleteOut.text || "").trim()
+    root.notify(result === "deleted" ? strings.t("notify.deleted") : strings.t("notify.recycled"), label)
+    root.closeDetails()
+    root.loadEntries()
   }
 
   function toggleReveal() {
@@ -807,6 +847,14 @@ Item {
     stdout: StdioCollector { id: detailOut }
     stderr: StdioCollector { id: detailErr }
     onExited: function(exitCode) { root.finishDetails(exitCode) }
+  }
+
+  Process {
+    id: deleteProc
+    command: ["/usr/bin/timeout", "120", "/usr/bin/bash", root.helperPath, "delete"]
+    stdout: StdioCollector { id: deleteOut }
+    stderr: StdioCollector { id: deleteErr }
+    onExited: function(exitCode) { root.finishDelete(exitCode) }
   }
 
   Process {
@@ -1628,7 +1676,11 @@ Item {
             var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
             var shift = (event.modifiers & Qt.ShiftModifier) !== 0
             var entry = root.detailEntry
-            if (event.key === Qt.Key_Escape || event.key === Qt.Key_Left || event.key === Qt.Key_Backspace) {
+            if (root.confirmDelete && event.key === Qt.Key_Escape) {
+              root.confirmDelete = false
+            } else if (event.key === Qt.Key_Delete) {
+              root.askDelete()
+            } else if (event.key === Qt.Key_Escape || event.key === Qt.Key_Left || event.key === Qt.Key_Backspace) {
               root.closeDetails()
             } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
               root.copy(entry, shift ? "username" : "password")
@@ -1690,6 +1742,63 @@ Item {
             foreground: root.foreground
             enabled: root.detailData !== null && !saveProc.running
             onClicked: root.openEdit()
+          }
+
+          PanelActionButton {
+            iconText: "\uf1f8"
+            tooltipText: strings.t("delete.button")
+            foreground: root.foreground
+            hoverColor: Color.urgent
+            enabled: root.detailData !== null && !deleteProc.running && !saveProc.running
+            onClicked: root.askDelete()
+          }
+        }
+
+        // Delete confirmation.
+        Rectangle {
+          visible: root.confirmDelete && root.detailData !== null
+          width: parent.width
+          implicitHeight: confirmRow.implicitHeight + Style.space(16)
+          height: implicitHeight
+          radius: Style.cornerRadius
+          color: Util.alpha(Color.urgent, 0.12)
+          border.color: Util.alpha(Color.urgent, 0.5)
+          border.width: 1
+
+          RowLayout {
+            id: confirmRow
+            anchors.fill: parent
+            anchors.margins: Style.space(8)
+            spacing: Style.space(8)
+
+            PlainText {
+              Layout.fillWidth: true
+              wrapMode: Text.WordWrap
+              text: !root.detailData ? ""
+                : root.detailData.deleteMethod === "refuse" ? strings.t("delete.refuse")
+                : root.detailData.deletePermanent ? strings.t("delete.confirmPermanent").arg(root.entryLabel(detailView.entry))
+                : strings.t("delete.confirmRecycle").arg(root.entryLabel(detailView.entry))
+            }
+
+            Button {
+              text: strings.t("delete.cancel")
+              bordered: true
+              foreground: root.foreground
+              enabled: !deleteProc.running
+              onClicked: root.confirmDelete = false
+            }
+
+            Button {
+              visible: root.detailData !== null && root.detailData.deleteMethod !== "refuse"
+              text: deleteProc.running ? strings.t("delete.deleting")
+                : root.detailData && root.detailData.deletePermanent ? strings.t("delete.confirmButtonPermanent") : strings.t("delete.confirmButton")
+              iconText: deleteProc.running ? "\uf110" : ""
+              iconSpinning: deleteProc.running
+              bordered: true
+              foreground: Color.urgent
+              enabled: !deleteProc.running
+              onClicked: root.deleteEntry()
+            }
           }
         }
 

@@ -15,6 +15,9 @@
 #   kp-helper save                 Apply the change in $KP_CHANGE (see kp-xml
 #                                  apply) to the database. Prints the entry's
 #                                  UUID. Keeps a backup as <name>.old.kdbx.
+#   kp-helper delete               Move the $KP_UUID entry to the Recycle Bin
+#                                  (or delete it, if the bin is off). Prints
+#                                  "recycled" or "deleted".
 #   kp-helper generate             Print a new random password.
 #   kp-helper remember             Save $KP_DB as the last-used database.
 #
@@ -92,6 +95,48 @@ report_error() {
 here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 xml() { python3 -I "$here/kp-xml" "$@"; }
 
+# Same naming as KeePassXC's own "backup database before saving".
+backup_database() {
+  local backup="${db%.kdbx}.old.kdbx"
+  [[ $backup == "$db" ]] && backup="$db.old"
+  cp -p -- "$db" "$backup" || fail 1 "Couldn't write the backup $backup"
+}
+
+# Applies $KP_CHANGE (see kp-xml apply) to the database: export, apply,
+# import into a temporary database, back up, and merge back by UUID.
+merge_change() {
+  local status tmp_pw xml_doc
+  # Export, apply the change, and hold the result in memory: the
+  # plaintext XML only ever travels through pipes.
+  xml_doc=$(
+    kp export -f xml "$db" | xml apply
+    exit $((PIPESTATUS[0] ? 100 : PIPESTATUS[1]))
+  )
+  status=$?
+  ((status == 100)) && report_error
+  ((status == 0)) || exit "$status"
+
+  tmpd=$(mktemp -d -p "${XDG_RUNTIME_DIR:-/tmp}" kp-save.XXXXXX) || fail 1 "Couldn't create a temporary folder"
+  trap 'rm -f "$errf"; rm -rf "$tmpd"' EXIT
+  # The temporary database gets its own random password and a fast KDF;
+  # it only lives until the merge below.
+  tmp_pw=$(python3 -I -c 'import secrets; print(secrets.token_urlsafe(32))')
+  printf '%s\n%s\n' "$tmp_pw" "$tmp_pw" |
+    keepassxc-cli import -q -p -t 100 /dev/fd/3 "$tmpd/change.kdbx" 3< <(printf '%s' "$xml_doc") >/dev/null 2>"$errf" ||
+    fail 1 "Couldn't prepare the change: $(grep -v '^Enter\|^Repeat' "$errf" | head -n1 | cut -c1-200)"
+  unset xml_doc
+
+  backup_database
+
+  # Merge matches entries by UUID and keeps the newer side, which is the
+  # change; the replaced version goes into the entry's history.
+  if [[ -z $pw ]]; then
+    printf '%s\n' "$tmp_pw" | keepassxc-cli merge -q "${opts[@]}" "$db" "$tmpd/change.kdbx" >/dev/null 2>"$errf"
+  else
+    printf '%s\n%s\n' "$pw" "$tmp_pw" | keepassxc-cli merge -q "${opts[@]}" "$db" "$tmpd/change.kdbx" >/dev/null 2>"$errf"
+  fi || report_error
+}
+
 case $cmd in
   list)
     kp export -f xml "$db" | xml list
@@ -128,44 +173,42 @@ case $cmd in
       fail 1 "Invalid change"
     fi
 
-    # Export, apply the change, and hold the result in memory: the
-    # plaintext XML only ever travels through pipes.
-    xml_doc=$(
-      kp export -f xml "$db" | xml apply
-      exit $((PIPESTATUS[0] ? 100 : PIPESTATUS[1]))
-    )
-    status=$?
-    ((status == 100)) && report_error
-    ((status == 0)) || exit "$status"
-
-    tmpd=$(mktemp -d -p "${XDG_RUNTIME_DIR:-/tmp}" kp-save.XXXXXX) || fail 1 "Couldn't create a temporary folder"
-    trap 'rm -f "$errf"; rm -rf "$tmpd"' EXIT
-    # The temporary database gets its own random password and a fast KDF;
-    # it only lives until the merge below.
-    tmp_pw=$(python3 -I -c 'import secrets; print(secrets.token_urlsafe(32))')
-    printf '%s\n%s\n' "$tmp_pw" "$tmp_pw" |
-      keepassxc-cli import -q -p -t 100 /dev/fd/3 "$tmpd/change.kdbx" 3< <(printf '%s' "$xml_doc") >/dev/null 2>"$errf" ||
-      fail 1 "Couldn't prepare the change: $(grep -v '^Enter\|^Repeat' "$errf" | head -n1 | cut -c1-200)"
-    unset xml_doc
-
-    # Same naming as KeePassXC's own "backup database before saving".
-    backup="${db%.kdbx}.old.kdbx"
-    [[ $backup == "$db" ]] && backup="$db.old"
-    cp -p -- "$db" "$backup" || fail 1 "Couldn't write the backup $backup"
-
-    # Merge matches entries by UUID and keeps the newer side, which is the
-    # change; the replaced version goes into the entry's history.
-    if [[ -z $pw ]]; then
-      printf '%s\n' "$tmp_pw" | keepassxc-cli merge -q "${opts[@]}" "$db" "$tmpd/change.kdbx" >/dev/null 2>"$errf"
-    else
-      printf '%s\n%s\n' "$pw" "$tmp_pw" | keepassxc-cli merge -q "${opts[@]}" "$db" "$tmpd/change.kdbx" >/dev/null 2>"$errf"
-    fi || report_error
+    merge_change
 
     if [[ $mode == add ]]; then
       printf '%s\n' "$new_uuid"
     else
       python3 -I -c 'import json, os; print(json.loads(os.environ["KP_CHANGE"])["uuid"])'
     fi
+    ;;
+
+  delete)
+    # Prints what happened: "recycled" or "deleted".
+    [[ -n ${KP_UUID:-} ]] || fail 1 "No entry given"
+    plan=$(
+      kp export -f xml "$db" | xml delete-plan
+      exit $((PIPESTATUS[0] ? 100 : PIPESTATUS[1]))
+    )
+    status=$?
+    ((status == 100)) && report_error
+    ((status == 0)) || exit "$status"
+    read -r method permanent path < <(python3 -I -c 'import json, sys; p = json.loads(sys.argv[1]); print(p["method"], int(p["permanent"]), p["path"])' "$plan")
+    case $method in
+      recycle)
+        KP_CHANGE=$(python3 -I -c 'import json, sys; print(json.dumps({"mode": "recycle", "uuid": sys.argv[1]}))' "$KP_UUID")
+        export KP_CHANGE
+        merge_change
+        echo recycled
+        ;;
+      rm)
+        backup_database
+        kp rm "$db" "$path" >/dev/null || report_error
+        ((permanent)) && echo deleted || echo recycled
+        ;;
+      *)
+        fail 5 "This entry shares its title with another in the same group and the database has no Recycle Bin yet; delete it in KeePassXC"
+        ;;
+    esac
     ;;
 
   copy)
@@ -203,6 +246,6 @@ case $cmd in
     ;;
 
   *)
-    fail 1 "Usage: kp-helper list | details | reveal | save | generate | copy <password|username|url|notes|totp|field> | remember"
+    fail 1 "Usage: kp-helper list | details | reveal | save | delete | generate | copy <password|username|url|notes|totp|field> | remember"
     ;;
 esac

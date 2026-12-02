@@ -1,6 +1,8 @@
 # KeePass
 
-A bar widget for Omarchy that unlocks a KeePass (`.kdbx`) database, lets you search its entries, and copies usernames, passwords, and TOTP codes to the clipboard. It runs `keepassxc-cli` under the hood, so it reads the same databases as KeePassXC.
+A bar widget for Omarchy that unlocks a KeePass (`.kdbx`) database, lets you browse and search its entries, and copies usernames, passwords, and TOTP codes to the clipboard. You can also add, edit, and delete entries and groups. It runs `keepassxc-cli` under the hood, so it works with the same databases as KeePassXC.
+
+![The KeePass panel: a group tree with two same-named entries told apart by username, and an entry's details](preview.png)
 
 ## Requirements
 
@@ -8,6 +10,7 @@ A bar widget for Omarchy that unlocks a KeePass (`.kdbx`) database, lets you sea
 - `python3` with PyGObject (`python-gobject`), used to parse the database export and to open the file chooser
 - `xdg-desktop-portal` with a file chooser backend, such as `xdg-desktop-portal-gtk`; Omarchy ships both
 - `wl-clipboard` and `notify-send`, which Omarchy ships
+- Omarchy 4.5 or later
 
 ## Install
 

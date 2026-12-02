@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "Edwin Krisnha",
   "license": "MIT",
-  "description": "Unlock a KeePass (.kdbx) database from the bar, search entries, and copy usernames, passwords, and TOTP codes",
+  "description": "Browse, search, and manage a KeePass (.kdbx) database from the bar: copy passwords and TOTP codes, add and edit entries",
   "kinds": [
     "bar-widget"
   ],
@@ -14,7 +14,7 @@
   },
   "barWidget": {
     "displayName": "KeePass",
-    "description": "Search a KeePass database and copy credentials",
+    "description": "Browse a KeePass database and copy credentials",
     "category": "Utilities",
     "allowMultiple": false,
     "defaultSection": "right"

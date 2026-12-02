@@ -32,13 +32,44 @@ Item {
   readonly property bool closeOnCopy: settingBool("closeOnCopy", true)
   readonly property bool lockWithScreen: settingBool("lockWithScreen", true)
 
-  // Saves one setting into this widget's shell.json entry, in-process (what
-  // `omarchy bar set` does). The bar pushes the new value back through
+  // Saves one setting into this widget's shell.json entry with the public
+  // `omarchy bar set` command. The bar pushes the new value back through
   // host.settings without rebuilding the widget, so the lock state survives.
+  // Saves run one at a time; a value changed again meanwhile is queued, and
+  // only its latest value is written.
+  property var pendingSettings: ({})
+
   function saveSetting(key, value) {
-    var result = IpcRegistry.call("shell", "setBarWidget", ["edwin.keepass", key, JSON.stringify(value), "{}"])
-    if (!result.ran || result.output !== "ok")
-      root.errorText = strings.t("settings.saveError").arg(result.ran ? result.output : "shell")
+    var next = {}
+    for (var k in root.pendingSettings) next[k] = root.pendingSettings[k]
+    next[key] = value
+    root.pendingSettings = next
+    root.flushSettings()
+  }
+
+  function flushSettings() {
+    if (settingProc.running) return
+    var keys = Object.keys(root.pendingSettings)
+    if (keys.length === 0) return
+    var key = keys[0]
+    var value = root.pendingSettings[key]
+    var rest = {}
+    for (var i = 1; i < keys.length; i++) rest[keys[i]] = root.pendingSettings[keys[i]]
+    root.pendingSettings = rest
+    settingProc.command = ["/usr/bin/omarchy-bar", "set", root.moduleId, key, JSON.stringify(value), "--json"]
+    settingProc.running = true
+  }
+
+  readonly property string moduleId: host && host.moduleName ? host.moduleName : "edwin.keepass"
+
+  Process {
+    id: settingProc
+    stderr: StdioCollector { id: settingErr }
+    onExited: function(exitCode) {
+      if (exitCode !== 0)
+        root.errorText = strings.t("settings.saveError").arg(String(settingErr.text || "").trim().split("\n")[0].slice(0, 200) || ("exit " + exitCode))
+      root.flushSettings()
+    }
   }
 
   // ── State ────────────────────────────────────────────────────────────
@@ -1096,17 +1127,29 @@ Item {
     }
   }
 
-  // The lock screen raises no event, so ask the shell's lock service (the
-  // same call as `omarchy-shell lock isLocked`, made in-process) while the
-  // database is unlocked. This also catches suspend, which Omarchy locks
-  // the screen for first.
+  // The lock screen raises no event, so while the database is unlocked,
+  // read the compositor's own lock state: Hyprland lists "LOCK" in a
+  // monitor's solitaryBlockedBy while an ext-session-lock is held (what
+  // omarchy-hyprland-session-locked checks). This works whatever lock screen
+  // is in use and needs nothing from another plugin. It also catches
+  // suspend, which Omarchy locks the screen for first.
+  function sessionLocked() {
+    var monitors = Hyprland.monitors ? Hyprland.monitors.values : []
+    for (var i = 0; i < monitors.length; i++) {
+      var ipc = monitors[i] ? monitors[i].lastIpcObject : null
+      if (ipc && Array.isArray(ipc.solitaryBlockedBy) && ipc.solitaryBlockedBy.indexOf("LOCK") !== -1) return true
+    }
+    return false
+  }
+
   Timer {
     interval: 2000
     repeat: true
     running: root.unlocked && root.lockWithScreen
     onTriggered: {
-      var result = IpcRegistry.call("lock", "isLocked", [])
-      if (result.ran && result.output === "true") root.lock()
+      // Reads the state from the previous refresh, then asks for a new one.
+      if (root.sessionLocked()) root.lock()
+      else Hyprland.refreshMonitors()
     }
   }
 

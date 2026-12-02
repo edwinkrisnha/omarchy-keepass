@@ -760,6 +760,17 @@ Item {
   }
 
   // ── Helpers ──────────────────────────────────────────────────────────
+  // Fills %1, %2, ... in one pass. Chained .arg() calls would substitute
+  // again inside earlier values, so a group named "Old%2" would show the
+  // next value in its place, e.g. in a delete confirmation.
+  function fmt(template) {
+    var args = Array.prototype.slice.call(arguments, 1)
+    return String(template).replace(/%(\d+)/g, function(m, n) {
+      var v = args[Number(n) - 1]
+      return v === undefined ? m : String(v)
+    })
+  }
+
   function escapeMarkup(s) {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
   }
@@ -767,7 +778,8 @@ Item {
   // Omarchy renders notification bodies as markup (summaries as plain
   // text), and the body carries entry titles from the database.
   function notify(title, body) {
-    Quickshell.execDetached(["/usr/bin/notify-send", "-a", "KeePass", "-u", "low",
+    // "--" ends the options: an entry title like "--version" stays text.
+    Quickshell.execDetached(["/usr/bin/notify-send", "-a", "KeePass", "-u", "low", "--",
       title, root.escapeMarkup(body || "")])
   }
 
@@ -968,7 +980,7 @@ Item {
     var secret = root.pendingAttr === "password" || root.pendingAttr === "totp" || root.pendingAttr === "field"
     root.notify(strings.t("notify.copied").arg(label),
       secret && root.clipboardSeconds > 0
-        ? strings.t("notify.clears").arg(root.pendingLabel).arg(root.clipboardSeconds)
+        ? root.fmt(strings.t("notify.clears"), root.pendingLabel, root.clipboardSeconds)
         : root.pendingLabel)
     if (root.closeOnCopy) root.close()
   }
@@ -1510,7 +1522,7 @@ Item {
               if (!g) return ""
               if (g.method === "refuse") return strings.t("group.deleteRefuse")
               var what = strings.tn("group.entries", g.count).arg(Commons.I18n.formatNumber(g.count))
-              return (g.permanent ? strings.t("group.confirmPermanent") : strings.t("group.confirmRecycle")).arg(g.path).arg(what)
+              return root.fmt(g.permanent ? strings.t("group.confirmPermanent") : strings.t("group.confirmRecycle"), g.path, what)
             }
           }
 

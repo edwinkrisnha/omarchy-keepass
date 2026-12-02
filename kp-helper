@@ -62,6 +62,10 @@ fi
 
 [[ -n $db && -f $db ]] || fail 3 "Database not found: $db"
 [[ -z $keyfile || -f $keyfile ]] || fail 4 "Key file not found: $keyfile"
+# Absolute paths always start with "/", so keepassxc-cli can't mistake a
+# file name like "-k" for an option.
+db=$(realpath -- "$db") || fail 3 "Database not found"
+[[ -n $keyfile ]] && { keyfile=$(realpath -- "$keyfile") || fail 4 "Key file not found"; }
 
 opts=()
 [[ -n $keyfile ]] && opts+=(-k "$keyfile")
@@ -101,7 +105,7 @@ xml() { python3 -I "$here/kp-xml" "$@"; }
 backup_database() {
   local backup="${db%.kdbx}.old.kdbx"
   [[ $backup == "$db" ]] && backup="$db.old"
-  cp -p -- "$db" "$backup" || fail 1 "Couldn't write the backup $backup"
+  cp -p --remove-destination -- "$db" "$backup" || fail 1 "Couldn't write the backup $backup"
 }
 
 # Applies $KP_CHANGE (see kp-xml apply) to the database: export, apply,
@@ -195,7 +199,15 @@ case $cmd in
     status=$?
     ((status == 100)) && report_error
     ((status == 0)) || exit "$status"
-    read -r method permanent path < <(python3 -I -c 'import json, sys; p = json.loads(sys.argv[1]); print(p["method"], int(p["permanent"]), p["path"])' "$plan")
+    # NUL-separated, so nothing in a path can shift or cut the fields.
+    {
+      IFS= read -r -d '' method
+      IFS= read -r -d '' permanent
+      IFS= read -r -d '' path
+    } < <(python3 -I -c 'import json, sys; p = json.loads(sys.argv[1]); sys.stdout.write("\0".join([p["method"], str(int(p["permanent"])), p["path"]]) + "\0")' "$plan")
+    if [[ $method == rm && ( $path != /* || $path == *$'\n'* ) ]]; then
+      fail 1 "Refusing an unexpected path"
+    fi
     case $method in
       recycle)
         recycle_mode=recycle
@@ -216,9 +228,9 @@ case $cmd in
         ;;
       *)
         if [[ $cmd == delete-group ]]; then
-          fail 5 "This group can't be deleted safely here (top level, or its name is shared or contains \"/\"); delete it in KeePassXC"
+          fail 5 "This group can't be deleted safely here (top level, or its name is shared or contains \"/\" or unusual characters); delete it in KeePassXC"
         fi
-        fail 5 "This entry shares its title with another in the same group and the database has no Recycle Bin yet; delete it in KeePassXC"
+        fail 5 "This entry can't be deleted safely here (its title is shared within its group or contains unusual characters, and the database has no Recycle Bin yet); delete it in KeePassXC"
         ;;
     esac
     ;;

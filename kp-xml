@@ -135,7 +135,8 @@ def resolve_refs(value, by_uuid, depth=0):
             return m.group(0)
         return resolve_refs(strings_of(target).get(names[field], ""), by_uuid, depth + 1)
 
-    return re.sub(r"\{REF:([TUPAN])@I:([0-9a-fA-F]{32})\}", sub, value)
+    # Capped so references that fan out can't grow without bound.
+    return re.sub(r"\{REF:([TUPAN])@I:([0-9a-fA-F]{32})\}", sub, value)[:MAX_NOTES * 5]
 
 
 def totp(fields):
@@ -156,8 +157,10 @@ def totp(fields):
             steam = True
         elif len(settings) > 1 and settings[1]:
             digits = int(settings[1])
-    if not secret:
+    if not secret or len(secret) > 1024:
         return ""
+    if not (1 <= period <= 86400 and 1 <= digits <= 10):
+        raise ValueError("TOTP period or digits out of range")
     clean = re.sub(r"[\s=-]", "", secret).upper()
     key = base64.b32decode(clean + "=" * (-len(clean) % 8))
     digest = {"SHA1": hashlib.sha1, "SHA256": hashlib.sha256, "SHA512": hashlib.sha512}.get(algo, hashlib.sha1)
@@ -238,6 +241,13 @@ def cmd_get(attr):
 NO_UUID = "AAAAAAAAAAAAAAAAAAAAAA=="
 
 
+def plain_path_part(name):
+    """Usable as one component of a keepassxc-cli path: non-empty, no "/",
+    and no control characters (a newline would cut the path short in
+    kp-helper and point rm at a different entry)."""
+    return bool(name) and "/" not in name and not any(ord(c) < 32 or ord(c) == 127 for c in name)
+
+
 def delete_plan(root, top, skip, entry):
     """How to delete an entry, as {"method", "permanent", "path"}:
 
@@ -261,7 +271,7 @@ def delete_plan(root, top, skip, entry):
         key = "/" + "/".join(group_path + [title])
         counts[key] = counts.get(key, 0) + 1
         if e is entry:
-            path = key if title and "/" not in title and all("/" not in g for g in group_path) else None
+            path = key if plain_path_part(title) and all(plain_path_part(g) for g in group_path) else None
     if path is not None and counts.get(path) == 1:
         return {"method": "rm", "permanent": not enabled, "path": path}
     return {"method": "refuse", "permanent": False, "path": ""}
@@ -292,7 +302,7 @@ def group_delete_plan(root, top, skip, group):
     for group_path, g in walk_groups(top, [], skip):
         key = "/" + "/".join(group_path)
         counts[key] = counts.get(key, 0) + 1
-        if g is group and all(n and "/" not in n for n in group_path):
+        if g is group and all(plain_path_part(n) for n in group_path):
             path = key
     if path is not None and counts.get(path) == 1:
         return {"method": "rm", "permanent": not enabled, "path": path}

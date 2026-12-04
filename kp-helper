@@ -80,8 +80,16 @@ opts=()
 [[ -n $keyfile ]] && opts+=(-k "$keyfile")
 [[ -z $pw ]] && opts+=(--no-password)
 
+# Everything temporary is removed on exit, whatever happens.
+tmpd=""
+snap=""
+cleanup() {
+  rm -f -- "$errf"
+  [[ -n $snap ]] && rm -f -- "$snap"
+  [[ -n $tmpd ]] && rm -rf -- "$tmpd"
+}
 errf=$(mktemp -p "${XDG_RUNTIME_DIR:-/tmp}" kp-helper.XXXXXX) || exit 1
-trap 'rm -f "$errf"' EXIT
+trap cleanup EXIT
 
 # Master password goes in on stdin; printf is a builtin, so it never
 # appears in a process argv.
@@ -145,7 +153,6 @@ merge_change() {
   ((status == 0)) || exit "$status"
 
   tmpd=$(mktemp -d -p "${XDG_RUNTIME_DIR:-/tmp}" kp-save.XXXXXX) || fail 1 "Couldn't create a temporary folder"
-  trap 'rm -f "$errf"; rm -rf "$tmpd"' EXIT
   # The temporary database gets its own random password and a fast KDF;
   # it only lives until the merge below.
   tmp_pw=$(python3 -I -c 'import secrets; print(secrets.token_urlsafe(32))')
@@ -214,9 +221,21 @@ case $cmd in
     # Prints what happened: "recycled" or "deleted".
     [[ -n ${KP_UUID:-} ]] || fail 1 "No entry given"
     [[ -n ${KP_EXPECT:-} ]] || fail 1 "No confirmed delete plan given"
-    [[ $cmd == delete-group ]] && export KP_KIND=group
+    kind=entry
+    [[ $cmd == delete-group ]] && { kind=group; export KP_KIND=group; }
+
+    # Plan from a private snapshot of the database, so the plan, the
+    # checks, and (for path deletes) the change itself all see one state.
+    # It sits next to the database, on the same filesystem, so it can be
+    # renamed into place.
+    snap=$(mktemp -- "$(dirname -- "$db")/.kp-delete.XXXXXX") || fail 1 "Couldn't snapshot the database"
+    if ! cp -p -- "$db" "$snap" || ! cmp -s -- "$db" "$snap"; then
+      fail 1 "Couldn't snapshot the database"
+    fi
+    snap_sum=$(sha256sum <"$snap")
+
     plan=$(
-      kp export -f xml "$db" | xml delete-plan
+      kp export -f xml "$snap" | xml delete-plan
       exit $((PIPESTATUS[0] ? 100 : PIPESTATUS[1]))
     )
     status=$?
@@ -236,25 +255,71 @@ case $cmd in
     if [[ $KP_EXPECT != "$method:$permanent" ]]; then
       fail 6 "The database changed since you confirmed. Review the entry and confirm again."
     fi
+
     case $method in
       recycle)
+        # A merge by UUID: it can only move this entry or group.
         recycle_mode=recycle
-        [[ $cmd == delete-group ]] && recycle_mode=group-recycle
+        [[ $kind == group ]] && recycle_mode=group-recycle
         change=$(python3 -I -c 'import json, sys; print(json.dumps({"mode": sys.argv[2], "uuid": sys.argv[1]}))' "$KP_UUID" "$recycle_mode")
         merge_change
         echo recycled
         ;;
       rm)
-        backup_database
-        if [[ $cmd == delete-group ]]; then
-          kp rmdir "$db" "$path" >/dev/null || report_error
+        # keepassxc-cli rm/rmdir work by path, so run them on the snapshot,
+        # which nothing else writes to, and check the result before it
+        # replaces the database.
+        before=$(
+          kp export -f xml "$snap" | xml list
+          exit $((PIPESTATUS[0] ? 100 : PIPESTATUS[1]))
+        ) || report_error
+        if [[ $kind == group ]]; then
+          kp rmdir "$snap" "$path" >/dev/null || report_error
         else
-          kp rm "$db" "$path" >/dev/null || report_error
+          kp rm "$snap" "$path" >/dev/null || report_error
         fi
+        after=$(
+          kp export -f xml "$snap" | xml list
+          exit $((PIPESTATUS[0] ? 100 : PIPESTATUS[1]))
+        ) || report_error
+        # Exactly the target (for a group, it and everything in it) must be
+        # gone, and nothing else may have changed.
+        python3 -I -c '
+import json, os, sys
+kind, target = sys.argv[1], sys.argv[2]
+def load(fd):
+    with os.fdopen(fd) as f:
+        rows = [json.loads(line) for line in f if line.strip()]
+    groups = {r["uuid"]: r["path"] for r in rows if r.get("kind") == "group"}
+    entries = {r["uuid"]: r["group"] for r in rows if "kind" not in r}
+    return groups, entries
+bg, be = load(3)
+ag, ae = load(4)
+if kind == "entry":
+    ok = target in be and set(ae) == set(be) - {target} and set(ag) == set(bg)
+else:
+    p = bg.get(target)
+    if not p:
+        sys.exit(1)
+    inside = lambda q: q == p or q.startswith(p + "/")
+    gone_g = {u for u, q in bg.items() if inside(q)}
+    gone_e = {u for u, q in be.items() if inside(q)}
+    ok = set(ag) == set(bg) - gone_g and set(ae) == set(be) - gone_e
+sys.exit(0 if ok else 1)
+' "$kind" "$KP_UUID" 3< <(printf '%s\n' "$before") 4< <(printf '%s\n' "$after") ||
+          fail 1 "The delete didn't come out as expected, so the database was left unchanged."
+
+        # Only replace the database if nothing else changed it meanwhile.
+        if [[ $(sha256sum <"$db") != "$snap_sum" ]]; then
+          fail 6 "The database changed since you confirmed. Review the entry and confirm again."
+        fi
+        backup_database
+        mv -fT -- "$snap" "$db" || fail 1 "Couldn't replace the database"
+        snap=""
         ((permanent)) && echo deleted || echo recycled
         ;;
       *)
-        if [[ $cmd == delete-group ]]; then
+        if [[ $kind == group ]]; then
           fail 5 "This group can't be deleted safely here (top level, or its name is shared or contains \"/\" or unusual characters); delete it in KeePassXC"
         fi
         fail 5 "This entry can't be deleted safely here (its title is shared within its group or contains unusual characters, and the database has no Recycle Bin yet); delete it in KeePassXC"

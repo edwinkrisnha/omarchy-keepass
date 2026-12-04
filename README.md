@@ -75,7 +75,7 @@ How a save works: `kp-helper` exports the database, applies the change to that e
 
 In an entry's details, press **Del** or click the trash button, then confirm. As in KeePassXC, the entry moves to the Recycle Bin, where you can restore it from KeePassXC. If the database has the Recycle Bin turned off, the confirmation says the delete is permanent.
 
-When the Recycle Bin exists, the entry is moved there with the same export-and-merge as a save, matched by UUID. Otherwise the panel uses `keepassxc-cli rm`, which creates the Recycle Bin (or deletes for good when it's off). `rm` finds entries by `group/title`, so the panel only uses it when that path is unique. An entry that shares its title with another in the same group, in a database that has never had a Recycle Bin, has to be deleted in KeePassXC. Deletes keep the same `<name>.old.kdbx` backup as saves. The delete only goes ahead if it still matches what you confirmed: if the database changed in between (for example, the Recycle Bin was turned off), nothing is deleted and the panel asks you to confirm again.
+When the Recycle Bin exists, the entry is moved there with the same export-and-merge as a save, matched by UUID. Otherwise the panel uses `keepassxc-cli rm`, which creates the Recycle Bin (or deletes for good when it's off). `rm` finds entries by `group/title`, so the panel only uses it when that path is unique. It runs on a private snapshot of the database, and the result is checked (only the target, or the group and its contents, is gone). The snapshot only replaces the database if the file hasn't changed in the meantime. An entry that shares its title with another in the same group, in a database that has never had a Recycle Bin, has to be deleted in KeePassXC. Deletes keep the same `<name>.old.kdbx` backup as saves. The delete only goes ahead if it still matches what you confirmed: if the database changed in between (for example, the Recycle Bin was turned off), nothing is deleted and the panel asks you to confirm again.
 
 ### Groups
 
@@ -139,7 +139,7 @@ You can also set them from the command line, for example `omarchy bar set edwin.
 
 ## Limitations
 
-- Field references are resolved only when you copy a field, and only in the `{REF:<field>@I:<uuid>}` form (by UUID), which is what KeePassXC creates. References that search by title or other fields are copied as they are. The details view and the editor show notes and custom fields as stored, so a reference to another entry's password stays a reference and is never shown or saved as plain text.
+- Field references are resolved only when you copy a field, and only in the `{REF:<field>@I:<uuid>}` form (by UUID), which is what KeePassXC creates. Only password and custom-field copies, which are auto-cleared, resolve password references. Copying a username, URL, or notes resolves other references but leaves a password reference as it is, so it can't put a password on the clipboard without the timer. References that search by title or other fields are copied as they are. The details view and the editor show notes and custom fields as stored, so a reference to another entry's password stays a reference and is never shown or saved as plain text.
 - Entries in the Recycle Bin are hidden.
 - YubiKey challenge-response isn't supported.
 - Each monitor's bar has its own panel and its own lock state. `omarchy-shell edwin.keepass lock` locks all of them.

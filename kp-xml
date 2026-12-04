@@ -125,8 +125,12 @@ def has_totp(fields):
     return bool(fields.get("otp") or fields.get("TOTP Seed"))
 
 
-def resolve_refs(value, by_uuid, depth=0):
-    """Resolve {REF:<field>@I:<uuid hex>} placeholders, as KeePassXC does."""
+def resolve_refs(value, by_uuid, depth=0, passwords=True):
+    """Resolve {REF:<field>@I:<uuid hex>} placeholders, as KeePassXC does.
+
+    With passwords=False, password references ({REF:P@...}) stay as they
+    are at every depth: that's for copies that don't get the secret
+    treatment (clipboard auto-clear), such as notes or the username."""
     if depth > 5 or "{REF:" not in value:
         return value
     names = {"T": "Title", "U": "UserName", "P": "Password", "A": "URL", "N": "Notes"}
@@ -137,9 +141,9 @@ def resolve_refs(value, by_uuid, depth=0):
             target = by_uuid.get(base64.b64encode(bytes.fromhex(uuid_hex)).decode())
         except ValueError:
             target = None
-        if target is None or field not in names:
+        if target is None or field not in names or (field == "P" and not passwords):
             return m.group(0)
-        return resolve_refs(strings_of(target).get(names[field], ""), by_uuid, depth + 1)
+        return resolve_refs(strings_of(target).get(names[field], ""), by_uuid, depth + 1, passwords)
 
     # Capped so references that fan out can't grow without bound.
     return re.sub(r"\{REF:([TUPAN])@I:([0-9a-fA-F]{32})\}", sub, value)[:MAX_NOTES * 5]
@@ -236,7 +240,10 @@ def cmd_get(attr):
         if key is None:
             print(f"Unknown attribute: {attr}", file=sys.stderr)
             return 1
-        value = resolve_refs(f.get(key, ""), by_uuid)
+        # Password and custom-field copies are secret copies (marked
+        # sensitive and auto-cleared by kp-helper), so they resolve every
+        # reference. Ordinary copies never resolve a password reference.
+        value = resolve_refs(f.get(key, ""), by_uuid, passwords=attr in ("password", "field"))
     if not value:
         print("That field is empty", file=sys.stderr)
         return 5

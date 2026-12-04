@@ -113,11 +113,8 @@
   "hint.editor": "Tab: next field · Ctrl+S: save · Esc: cancel",
   "delete.button": "Delete entry (Del)",
   "delete.confirmRecycle": "Move “%1” to the Recycle Bin?",
-  "delete.confirmPermanent": "Delete “%1” permanently? This database has the Recycle Bin turned off.",
-  "delete.refuse": "This entry can't be deleted safely here: its title is shared with another entry in the same group (or contains unusual characters), and the database has no Recycle Bin yet. Delete it in KeePassXC.",
   "delete.cancel": "Cancel",
   "delete.confirmButton": "Move to Recycle Bin",
-  "delete.confirmButtonPermanent": "Delete permanently",
   "delete.deleting": "Deleting…",
   "delete.failed": "Couldn't delete: %1",
   "notify.recycled": "Moved to Recycle Bin",
@@ -142,12 +139,14 @@
     "other": "%1 entries"
   },
   "group.confirmRecycle": "Move group “%1” and everything in it (%2) to the Recycle Bin?",
-  "group.confirmPermanent": "Delete group “%1” and everything in it (%2) permanently? This database has the Recycle Bin turned off.",
-  "group.deleteRefuse": "This group can't be deleted safely here: its name is shared with another group (or contains unusual characters), and the database has no Recycle Bin yet. Delete it in KeePassXC.",
   "notify.groupAdded": "Group created",
   "notify.groupRenamed": "Group renamed",
   "notify.groupRecycled": "Group moved to Recycle Bin",
   "notify.groupDeleted": "Group deleted",
   "hint.groupForm": "Enter: save · Esc: cancel",
-  "delete.changed": "The database changed since you confirmed, so nothing was deleted. Check the entry and confirm again."
+  "delete.changed": "The database changed since you confirmed, so nothing was deleted. Check it and confirm again.",
+  "delete.refuseMissing": "This database has no Recycle Bin yet, and the panel only deletes by moving entries there. Delete this entry in KeePassXC once: that creates the Recycle Bin, and after that you can delete from here.",
+  "delete.refuseDisabled": "This database has the Recycle Bin turned off, so deleting would be permanent. Permanent deletes are left to KeePassXC.",
+  "group.refuseMissing": "This database has no Recycle Bin yet, and the panel only deletes by moving groups there. Delete this group in KeePassXC once: that creates the Recycle Bin, and after that you can delete from here.",
+  "group.refuseDisabled": "This database has the Recycle Bin turned off, so deleting would be permanent. Permanent deletes are left to KeePassXC."
 }

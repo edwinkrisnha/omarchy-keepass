@@ -15,9 +15,9 @@
 #   kp-helper save                 Apply the change (see kp-xml apply) to the
 #                                  database. Prints the entry's or group's
 #                                  UUID. Keeps a backup as <name>.old.kdbx.
-#   kp-helper delete               Move the $KP_UUID entry to the Recycle Bin
-#                                  (or delete it, if the bin is off). Prints
-#                                  "recycled" or "deleted".
+#   kp-helper delete               Move the $KP_UUID entry to the Recycle Bin.
+#                                  Prints "recycled". Without a Recycle Bin,
+#                                  it refuses and leaves it to KeePassXC.
 #   kp-helper delete-group         The same for the $KP_UUID group and all it
 #                                  holds.
 #   kp-helper generate             Print a new random password.
@@ -30,7 +30,7 @@
 # descriptors. Everything else is non-secret and comes from the
 # environment: KP_DB, KP_KEYFILE (optional), KP_UUID, KP_FIELD,
 # KP_CLEAR_SECONDS (clipboard auto-clear, 0 disables), and KP_EXPECT for
-# deletes (the plan the user confirmed, as "<method>:<permanent>").
+# deletes (the plan the user confirmed: "recycle").
 #
 # Exit codes: 0 ok, 1 other error (message on stderr), 2 invalid
 # credentials, 3 database not found, 4 key file not found, 5 entry has no
@@ -82,10 +82,8 @@ opts=()
 
 # Everything temporary is removed on exit, whatever happens.
 tmpd=""
-snap=""
 cleanup() {
   rm -f -- "$errf"
-  [[ -n $snap ]] && rm -f -- "$snap"
   [[ -n $tmpd ]] && rm -rf -- "$tmpd"
 }
 errf=$(mktemp -p "${XDG_RUNTIME_DIR:-/tmp}" kp-helper.XXXXXX) || exit 1
@@ -218,111 +216,44 @@ case $cmd in
     ;;
 
   delete | delete-group)
-    # Prints what happened: "recycled" or "deleted".
+    # Moves the entry or group to the Recycle Bin with a merge by UUID, so
+    # it can only touch that item. Deleting by path (keepassxc-cli rm/rmdir)
+    # would rewrite the whole file, and without a lock shared with KeePassXC
+    # a save it made meanwhile could be lost; so when there's no Recycle Bin
+    # (or it's off and deletes would be permanent), this refuses and leaves
+    # the delete to KeePassXC. Prints "recycled".
     [[ -n ${KP_UUID:-} ]] || fail 1 "No entry given"
     [[ -n ${KP_EXPECT:-} ]] || fail 1 "No confirmed delete plan given"
     kind=entry
     [[ $cmd == delete-group ]] && { kind=group; export KP_KIND=group; }
-
-    # Plan from a private snapshot of the database, so the plan, the
-    # checks, and (for path deletes) the change itself all see one state.
-    # It sits next to the database, on the same filesystem, so it can be
-    # renamed into place.
-    snap=$(mktemp -- "$(dirname -- "$db")/.kp-delete.XXXXXX") || fail 1 "Couldn't snapshot the database"
-    if ! cp -p -- "$db" "$snap" || ! cmp -s -- "$db" "$snap"; then
-      fail 1 "Couldn't snapshot the database"
-    fi
-    snap_sum=$(sha256sum <"$snap")
-
     plan=$(
-      kp export -f xml "$snap" | xml delete-plan
+      kp export -f xml "$db" | xml delete-plan
       exit $((PIPESTATUS[0] ? 100 : PIPESTATUS[1]))
     )
     status=$?
     ((status == 100)) && report_error
     ((status == 0)) || exit "$status"
-    # NUL-separated, so nothing in a path can shift or cut the fields.
-    {
-      IFS= read -r -d '' method
-      IFS= read -r -d '' permanent
-      IFS= read -r -d '' path
-    } < <(python3 -I -c 'import json, sys; p = json.loads(sys.argv[1]); sys.stdout.write("\0".join([p["method"], str(int(p["permanent"])), p["path"]]) + "\0")' "$plan")
-    if [[ $method == rm && ( $path != /* || $path == *$'\n'* ) ]]; then
-      fail 1 "Refusing an unexpected path"
-    fi
-    # The user confirmed a specific outcome (recycle, or delete for good).
-    # If the database changed since, don't do something else.
-    if [[ $KP_EXPECT != "$method:$permanent" ]]; then
+    method=$(printf '%s' "$plan" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["method"])')
+    reason=$(printf '%s' "$plan" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["reason"])')
+    # The user confirmed a specific outcome. If the database changed since
+    # (say, the Recycle Bin is gone), don't do something else.
+    if [[ $KP_EXPECT != "$method" ]]; then
       fail 6 "The database changed since you confirmed. Review the entry and confirm again."
     fi
-
     case $method in
       recycle)
-        # A merge by UUID: it can only move this entry or group.
         recycle_mode=recycle
         [[ $kind == group ]] && recycle_mode=group-recycle
         change=$(python3 -I -c 'import json, sys; print(json.dumps({"mode": sys.argv[2], "uuid": sys.argv[1]}))' "$KP_UUID" "$recycle_mode")
         merge_change
         echo recycled
         ;;
-      rm)
-        # keepassxc-cli rm/rmdir work by path, so run them on the snapshot,
-        # which nothing else writes to, and check the result before it
-        # replaces the database.
-        before=$(
-          kp export -f xml "$snap" | xml list
-          exit $((PIPESTATUS[0] ? 100 : PIPESTATUS[1]))
-        ) || report_error
-        if [[ $kind == group ]]; then
-          kp rmdir "$snap" "$path" >/dev/null || report_error
-        else
-          kp rm "$snap" "$path" >/dev/null || report_error
-        fi
-        after=$(
-          kp export -f xml "$snap" | xml list
-          exit $((PIPESTATUS[0] ? 100 : PIPESTATUS[1]))
-        ) || report_error
-        # Exactly the target (for a group, it and everything in it) must be
-        # gone, and nothing else may have changed.
-        python3 -I -c '
-import json, os, sys
-kind, target = sys.argv[1], sys.argv[2]
-def load(fd):
-    with os.fdopen(fd) as f:
-        rows = [json.loads(line) for line in f if line.strip()]
-    groups = {r["uuid"]: r["path"] for r in rows if r.get("kind") == "group"}
-    entries = {r["uuid"]: r["group"] for r in rows if "kind" not in r}
-    return groups, entries
-bg, be = load(3)
-ag, ae = load(4)
-if kind == "entry":
-    ok = target in be and set(ae) == set(be) - {target} and set(ag) == set(bg)
-else:
-    p = bg.get(target)
-    if not p:
-        sys.exit(1)
-    inside = lambda q: q == p or q.startswith(p + "/")
-    gone_g = {u for u, q in bg.items() if inside(q)}
-    gone_e = {u for u, q in be.items() if inside(q)}
-    ok = set(ag) == set(bg) - gone_g and set(ae) == set(be) - gone_e
-sys.exit(0 if ok else 1)
-' "$kind" "$KP_UUID" 3< <(printf '%s\n' "$before") 4< <(printf '%s\n' "$after") ||
-          fail 1 "The delete didn't come out as expected, so the database was left unchanged."
-
-        # Only replace the database if nothing else changed it meanwhile.
-        if [[ $(sha256sum <"$db") != "$snap_sum" ]]; then
-          fail 6 "The database changed since you confirmed. Review the entry and confirm again."
-        fi
-        backup_database
-        mv -fT -- "$snap" "$db" || fail 1 "Couldn't replace the database"
-        snap=""
-        ((permanent)) && echo deleted || echo recycled
-        ;;
       *)
-        if [[ $kind == group ]]; then
-          fail 5 "This group can't be deleted safely here (top level, or its name is shared or contains \"/\" or unusual characters); delete it in KeePassXC"
-        fi
-        fail 5 "This entry can't be deleted safely here (its title is shared within its group or contains unusual characters, and the database has no Recycle Bin yet); delete it in KeePassXC"
+        case $reason in
+          top) fail 5 "The top-level group can't be deleted." ;;
+          disabled) fail 5 "This database has the Recycle Bin turned off, so deleting would be permanent; delete it in KeePassXC." ;;
+          *) fail 5 "This database has no Recycle Bin yet; delete it in KeePassXC (that creates the Recycle Bin, and the panel can delete after that)." ;;
+        esac
         ;;
     esac
     ;;

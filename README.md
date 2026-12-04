@@ -73,15 +73,15 @@ How a save works: `kp-helper` exports the database, applies the change to that e
 
 ### Deleting entries
 
-In an entry's details, press **Del** or click the trash button, then confirm. As in KeePassXC, the entry moves to the Recycle Bin, where you can restore it from KeePassXC. If the database has the Recycle Bin turned off, the confirmation says the delete is permanent.
+In an entry's details, press **Del** or click the trash button, then confirm. As in KeePassXC, the entry moves to the Recycle Bin, where you can restore it from KeePassXC.
 
-When the Recycle Bin exists, the entry is moved there with the same export-and-merge as a save, matched by UUID. Otherwise the panel uses `keepassxc-cli rm`, which creates the Recycle Bin (or deletes for good when it's off). `rm` finds entries by `group/title`, so the panel only uses it when that path is unique. It runs on a private snapshot of the database, and the result is checked (only the target, or the group and its contents, is gone). The snapshot only replaces the database if the file hasn't changed in the meantime. An entry that shares its title with another in the same group, in a database that has never had a Recycle Bin, has to be deleted in KeePassXC. Deletes keep the same `<name>.old.kdbx` backup as saves. The delete only goes ahead if it still matches what you confirmed: if the database changed in between (for example, the Recycle Bin was turned off), nothing is deleted and the panel asks you to confirm again.
+The panel only deletes by moving to the Recycle Bin, with the same export-and-merge as a save, matched by UUID. Deleting any other way means rewriting the whole file by path (`keepassxc-cli rm`), and with no lock shared with KeePassXC, a save KeePassXC made at the same moment could be lost. So when a database has no Recycle Bin yet, the panel asks you to delete that item in KeePassXC once, which creates the Recycle Bin; after that, deleting works from the panel. If the Recycle Bin is turned off, every delete would be permanent, so those stay in KeePassXC. Deletes keep the same `<name>.old.kdbx` backup as saves. The delete only goes ahead if it still matches what you confirmed: if the database changed in between (for example, the Recycle Bin is gone), nothing is deleted and the panel asks you to confirm again.
 
 ### Groups
 
 Hover over or select a group in the tree to get its buttons: new entry in this group, new group inside it, rename (**F2**), and delete (**Del** while the search box is empty). The header has a button for a new top-level group. Empty groups show in the tree too.
 
-Group names can't contain `/` and can't repeat a sibling's name, because both would make group paths ambiguous. Renaming keeps everything inside the group. Deleting a group asks first, says how many entries it holds, and moves it with everything in it to the Recycle Bin. As with entries, the panel uses the UUID-based merge when the Recycle Bin exists, and `keepassxc-cli rmdir` on a unique path otherwise. The top-level group can't be renamed or deleted.
+Group names can't contain `/` and can't repeat a sibling's name, because both would make group paths ambiguous. Renaming keeps everything inside the group. Deleting a group asks first, says how many entries it holds, and moves it with everything in it to the Recycle Bin. As with entries, this only works when the database has a Recycle Bin; otherwise the panel leaves the delete to KeePassXC. The top-level group can't be renamed or deleted.
 
 If KeePassXC has the database open, it reloads the file after a save. If KeePassXC has unsaved changes, save them there first, or KeePassXC will ask you to merge.
 
@@ -135,7 +135,7 @@ You can also set them from the command line, for example `omarchy bar set edwin.
 - When the database opens, `kp-helper` and `kp-xml` turn the XML export into entry metadata: UUID, title, username, URL, group, and whether the entry has TOTP. Passwords, notes, and TOTP seeds don't reach the shell then; notes and unprotected custom attributes load only for an entry whose details you open, and a password only when you reveal it. When you copy one, the helper exports the database again and takes just that field from the entry with that UUID. TOTP codes are computed locally from the entry's `otp` URI or legacy `TOTP Seed`/`TOTP Settings`, including Steam codes.
 - Copied secrets are marked with `wl-copy --sensitive`. Omarchy's clipboard history and other managers that respect that hint don't record them.
 - The widget displays all database text as plain text, and notification bodies are markup-escaped.
-- The panel can't move entries or groups, empty or restore from the Recycle Bin, or edit custom attributes, TOTP settings, or attachments. Use KeePassXC for those.
+- The panel can't delete permanently (or in a database without a Recycle Bin), move entries or groups, empty or restore from the Recycle Bin, or edit custom attributes, TOTP settings, or attachments. Use KeePassXC for those.
 
 ## Limitations
 

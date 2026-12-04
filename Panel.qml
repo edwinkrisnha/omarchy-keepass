@@ -629,7 +629,7 @@ Item {
     var node = root.tree
     var parts = g.path.split("/")
     for (var i = 0; i < parts.length && node; i++) node = node.groups[parts[i]]
-    root.confirmGroup = { uuid: g.uuid, path: g.path, method: g.deleteMethod, permanent: g.deletePermanent, count: node ? node.count : 0 }
+    root.confirmGroup = { uuid: g.uuid, path: g.path, method: g.deleteMethod, reason: g.deleteReason, count: node ? node.count : 0 }
   }
 
   function deleteGroup() {
@@ -637,7 +637,7 @@ Item {
     if (!g || g.method === "refuse" || groupDeleteProc.running) return
     root.touch()
     // The helper only acts if the plan still matches what was confirmed.
-    root.runHelper(groupDeleteProc, { KP_UUID: g.uuid, KP_EXPECT: g.method + ":" + (g.permanent ? 1 : 0) })
+    root.runHelper(groupDeleteProc, { KP_UUID: g.uuid, KP_EXPECT: g.method })
   }
 
   function finishGroupDelete(exitCode) {
@@ -716,7 +716,7 @@ Item {
         modified: String(d.modified || ""),
         attachments: Array.isArray(d.attachments) ? d.attachments.slice(0, 50).map(function(a) { return String(a).slice(0, 300) }) : [],
         deleteMethod: d.delete && typeof d.delete.method === "string" ? d.delete.method : "refuse",
-        deletePermanent: !!(d.delete && d.delete.permanent === true),
+        deleteReason: d.delete && typeof d.delete.reason === "string" ? d.delete.reason : "",
         fields: fields.map(function(f) {
           return { key: String(f.key || "").slice(0, 300), protected: f.protected === true, value: String(f.value || "").slice(0, 1200) }
         })
@@ -745,7 +745,7 @@ Item {
     // The helper only acts if the plan still matches what was confirmed.
     root.runHelper(deleteProc, {
       KP_UUID: e.uuid,
-      KP_EXPECT: root.detailData.deleteMethod + ":" + (root.detailData.deletePermanent ? 1 : 0)
+      KP_EXPECT: root.detailData.deleteMethod
     })
   }
 
@@ -1062,7 +1062,7 @@ Item {
                 uuid: e.uuid.slice(0, 64),
                 path: String(e.path || "").slice(0, 300),
                 deleteMethod: typeof e.delete === "string" ? e.delete : "refuse",
-                deletePermanent: e.permanent === true
+                deleteReason: typeof e.reason === "string" ? e.reason : ""
               })
             return
           }
@@ -1596,9 +1596,10 @@ Item {
             text: {
               var g = root.confirmGroup
               if (!g) return ""
-              if (g.method === "refuse") return strings.t("group.deleteRefuse")
+              if (g.method === "refuse")
+                return g.reason === "disabled" ? strings.t("group.refuseDisabled") : strings.t("group.refuseMissing")
               var what = strings.tn("group.entries", g.count).arg(Commons.I18n.formatNumber(g.count))
-              return root.fmt(g.permanent ? strings.t("group.confirmPermanent") : strings.t("group.confirmRecycle"), g.path, what)
+              return root.fmt(strings.t("group.confirmRecycle"), g.path, what)
             }
           }
 
@@ -1613,7 +1614,7 @@ Item {
           Button {
             visible: root.confirmGroup !== null && root.confirmGroup.method !== "refuse"
             text: groupDeleteProc.running ? strings.t("delete.deleting")
-              : root.confirmGroup && root.confirmGroup.permanent ? strings.t("delete.confirmButtonPermanent") : strings.t("delete.confirmButton")
+              : strings.t("delete.confirmButton")
             iconText: groupDeleteProc.running ? "" : ""
             iconSpinning: groupDeleteProc.running
             bordered: true
@@ -2203,8 +2204,8 @@ Item {
               Layout.fillWidth: true
               wrapMode: Text.WordWrap
               text: !root.detailData ? ""
-                : root.detailData.deleteMethod === "refuse" ? strings.t("delete.refuse")
-                : root.detailData.deletePermanent ? strings.t("delete.confirmPermanent").arg(root.entryLabel(detailView.entry))
+                : root.detailData.deleteMethod === "refuse"
+                  ? (root.detailData.deleteReason === "disabled" ? strings.t("delete.refuseDisabled") : strings.t("delete.refuseMissing"))
                 : strings.t("delete.confirmRecycle").arg(root.entryLabel(detailView.entry))
             }
 
@@ -2219,7 +2220,7 @@ Item {
             Button {
               visible: root.detailData !== null && root.detailData.deleteMethod !== "refuse"
               text: deleteProc.running ? strings.t("delete.deleting")
-                : root.detailData && root.detailData.deletePermanent ? strings.t("delete.confirmButtonPermanent") : strings.t("delete.confirmButton")
+                : strings.t("delete.confirmButton")
               iconText: deleteProc.running ? "\uf110" : ""
               iconSpinning: deleteProc.running
               bordered: true

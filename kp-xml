@@ -29,7 +29,7 @@
                      KP_KIND=group) can be deleted, as JSON.
 
 `list` also prints one {"kind": "group", "uuid", "path", "delete",
-"permanent"} line per group (the root group has path ""), so empty groups
+"reason"} line per group (the root group has path ""), so empty groups
 can be chosen too, and the panel knows how each would be deleted.
 
 Entries are addressed by UUID, so entries with the same title in the same
@@ -192,13 +192,13 @@ def cmd_list():
     for count, (path, group) in enumerate(walk_groups(top, [], skip)):
         if count >= MAX_ENTRIES:
             break
-        plan = group_delete_plan(doc, top, skip, group)
+        plan = delete_plan(doc, top, skip, group)
         sys.stdout.write(json.dumps({
             "kind": "group",
             "uuid": group.findtext("UUID") or "",
             "path": "/".join(path)[:MAX_LEN],
             "delete": plan["method"],
-            "permanent": plan["permanent"],
+            "reason": plan["reason"],
         }, ensure_ascii=False) + "\n")
     for count, (path, entry) in enumerate(walk(top, [], skip)):
         if count >= MAX_ENTRIES:
@@ -254,42 +254,6 @@ def cmd_get(attr):
 NO_UUID = "AAAAAAAAAAAAAAAAAAAAAA=="
 
 
-def plain_path_part(name):
-    """Usable as one component of a keepassxc-cli path: non-empty, no "/",
-    and no control characters (a newline would cut the path short in
-    kp-helper and point rm at a different entry)."""
-    return bool(name) and "/" not in name and not any(ord(c) < 32 or ord(c) == 127 for c in name)
-
-
-def delete_plan(root, top, skip, entry):
-    """How to delete an entry, as {"method", "permanent", "path"}:
-
-    recycle  The Recycle Bin group exists: move the entry there with a
-             merge (by UUID, so it's safe for entries that share a title).
-    rm       Otherwise, if keepassxc-cli can address the entry by a unique
-             group/title path: `keepassxc-cli rm`, which creates the Recycle
-             Bin when it's enabled, or deletes permanently when it's off.
-    refuse   Neither: leave it to KeePassXC.
-    """
-    meta = root.find("Meta")
-    enabled = meta is not None and (meta.findtext("RecycleBinEnabled") or "").lower() == "true"
-    if enabled and skip and skip != NO_UUID:
-        for _, g in walk_groups(top, [], None):
-            if g.findtext("UUID") == skip:
-                return {"method": "recycle", "permanent": False, "path": ""}
-    path = None
-    counts = {}
-    for group_path, e in walk(top, [], skip):
-        title = strings_of(e).get("Title", "")
-        key = "/" + "/".join(group_path + [title])
-        counts[key] = counts.get(key, 0) + 1
-        if e is entry:
-            path = key if plain_path_part(title) and all(plain_path_part(g) for g in group_path) else None
-    if path is not None and counts.get(path) == 1:
-        return {"method": "rm", "permanent": not enabled, "path": path}
-    return {"method": "refuse", "permanent": False, "path": ""}
-
-
 def recycle_bin(root, top, skip):
     """The Recycle Bin group, if it's enabled and exists."""
     meta = root.find("Meta")
@@ -302,24 +266,24 @@ def recycle_bin(root, top, skip):
     return None
 
 
-def group_delete_plan(root, top, skip, group):
-    """Like delete_plan, for a group (and everything in it); the method's
-    rm means `keepassxc-cli rmdir`. The root group can't be deleted."""
-    if group is top:
-        return {"method": "refuse", "permanent": False, "path": ""}
+def delete_plan(root, top, skip, item=None):
+    """How the panel can delete an entry or group, as {"method", "reason"}.
+
+    The panel only deletes by moving to the Recycle Bin, as a merge by
+    UUID ("recycle"). Anything else would need keepassxc-cli rm/rmdir,
+    which rewrites the whole file by path; without a lock shared with
+    KeePassXC, a save it made meanwhile could be lost. So otherwise it's
+    "refuse", with the reason: "missing" (the bin is enabled but doesn't
+    exist yet; KeePassXC creates it on its first delete), "disabled" (every
+    delete would be permanent), or "top" (the top-level group).
+    """
+    if item is top:
+        return {"method": "refuse", "reason": "top"}
+    if recycle_bin(root, top, skip) is not None:
+        return {"method": "recycle", "reason": ""}
     meta = root.find("Meta")
     enabled = meta is not None and (meta.findtext("RecycleBinEnabled") or "").lower() == "true"
-    if recycle_bin(root, top, skip) is not None:
-        return {"method": "recycle", "permanent": False, "path": ""}
-    counts, path = {}, None
-    for group_path, g in walk_groups(top, [], skip):
-        key = "/" + "/".join(group_path)
-        counts[key] = counts.get(key, 0) + 1
-        if g is group and all(plain_path_part(n) for n in group_path):
-            path = key
-    if path is not None and counts.get(path) == 1:
-        return {"method": "rm", "permanent": not enabled, "path": path}
-    return {"method": "refuse", "permanent": False, "path": ""}
+    return {"method": "refuse", "reason": "missing" if enabled else "disabled"}
 
 
 def find_group(top, skip, want):
@@ -352,7 +316,7 @@ def cmd_delete_plan():
         if group is None:
             print("Group not found (was it moved or deleted?)", file=sys.stderr)
             return 5
-        sys.stdout.write(json.dumps(group_delete_plan(root, top, skip, group)) + "\n")
+        sys.stdout.write(json.dumps(delete_plan(root, top, skip, group)) + "\n")
         return 0
     entry = find_entry([e for _, e in walk(top, [], skip)], os.environ.get("KP_UUID", ""))
     if entry is None:

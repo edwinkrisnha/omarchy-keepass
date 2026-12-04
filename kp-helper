@@ -136,6 +136,21 @@ backup_database() {
   mv -fT -- "$staged" "$backup" || { rm -f -- "$staged"; fail 1 "Couldn't write the backup $backup"; }
 }
 
+# Serializes writes to this database across every kp-helper run, including
+# other bar instances of the panel (one per monitor) and quick successive
+# saves: without it, two merges could both read the file before either
+# writes it, and the second would discard the first one's change. The lock
+# covers the whole read-change-write, and is released when this script
+# exits. The lock file lives in the user's private runtime folder, named
+# after the database's real path.
+lock_vault() {
+  [[ -n ${XDG_RUNTIME_DIR:-} && -d $XDG_RUNTIME_DIR ]] || fail 1 "XDG_RUNTIME_DIR isn't set, so changes can't be serialized"
+  local key
+  key=$(printf '%s' "$db" | sha256sum | cut -c1-32)
+  exec 9>>"$XDG_RUNTIME_DIR/omarchy-keepass-$key.lock" || fail 1 "Couldn't open the database lock"
+  flock -w 120 9 || fail 1 "Another change to this database is still running. Try again in a moment."
+}
+
 # Applies $change (see kp-xml apply) to the database: export, apply,
 # import into a temporary database, back up, and merge back by UUID.
 merge_change() {
@@ -206,6 +221,7 @@ case $cmd in
       fail 1 "Invalid change"
     fi
 
+    lock_vault
     merge_change
 
     if [[ $mode == add || $mode == group-add ]]; then
@@ -226,6 +242,9 @@ case $cmd in
     [[ -n ${KP_EXPECT:-} ]] || fail 1 "No confirmed delete plan given"
     kind=entry
     [[ $cmd == delete-group ]] && { kind=group; export KP_KIND=group; }
+    # Locked before the plan is read, so the plan and the merge see the same
+    # state as far as other plugin writes are concerned.
+    lock_vault
     plan=$(
       kp export -f xml "$db" | xml delete-plan
       exit $((PIPESTATUS[0] ? 100 : PIPESTATUS[1]))

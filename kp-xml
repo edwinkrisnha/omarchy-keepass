@@ -8,10 +8,16 @@
                      field (the custom attribute named in $KP_FIELD).
   kp-xml details     JSON for the $KP_UUID entry's details view: notes,
                      last-modified time, attachment names, and custom
-                     attributes (values of protected ones left out).
+                     attributes (values of protected ones left out). Notes
+                     and values are shown as stored: field references
+                     ({REF:...}) are not resolved, so a reference can't
+                     show another entry's password outside Reveal, and
+                     editing keeps the reference rather than its value.
   kp-xml apply       Print the export with one change applied, for
                      kp-helper to import and merge back. The change is
-                     JSON in $KP_CHANGE: {"mode": "edit", "uuid", ...} or
+                     JSON read from file descriptor 3 (kept out of the
+                     environment, as it may hold a password):
+                     {"mode": "edit", "uuid", ...} or
                      {"mode": "add", "group" (group UUID), "uuid" (new)},
                      plus any of title, username, password, url, notes.
                      Fields left out stay as they are. {"mode": "recycle",
@@ -356,7 +362,6 @@ def cmd_details():
     if entry is None:
         print("Entry not found (was it moved or deleted?)", file=sys.stderr)
         return 5
-    by_uuid = {e.findtext("UUID"): e for e in entries}
     f = strings_of(entry)
     hidden = protected_keys(entry)
     fields = []
@@ -365,11 +370,11 @@ def cmd_details():
         fields.append({
             "key": key[:MAX_LEN],
             "protected": is_protected,
-            "value": "" if is_protected else resolve_refs(f[key], by_uuid)[:MAX_LEN * 4],
+            "value": "" if is_protected else f[key][:MAX_LEN * 4],
         })
     attachments = [(b.findtext("Key") or "")[:MAX_LEN] for b in entry.findall("Binary")][:MAX_FIELDS]
     sys.stdout.write(json.dumps({
-        "notes": resolve_refs(f.get("Notes", ""), by_uuid)[:MAX_NOTES],
+        "notes": f.get("Notes", "")[:MAX_NOTES],
         "modified": entry.findtext("Times/LastModificationTime") or "",
         "fields": fields,
         "attachments": attachments,
@@ -458,15 +463,30 @@ def apply_group(change, root, top, skip, now):
         node = times.find(stamp)
         if node is None:
             node = ET.SubElement(times, stamp)
-        node.text = now
+        node.text = newer_stamp(node, now)
     sys.stdout.buffer.write(ET.tostring(root, encoding="utf-8", xml_declaration=True))
     return 0
 
 
+def newer_stamp(node, now):
+    """A timestamp for a change, strictly newer than the one in `node`. The
+    merge keeps whichever side is newer, so a change made in the same second
+    as the last one (say, two quick saves) must still come out ahead."""
+    try:
+        old = time.mktime(time.strptime(node.text or "", "%Y-%m-%dT%H:%M:%SZ"))
+        new = time.mktime(time.strptime(now, "%Y-%m-%dT%H:%M:%SZ"))
+    except ValueError:
+        return now
+    if new > old:
+        return now
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.localtime(old + 1))
+
+
 def cmd_apply():
     try:
-        change = json.loads(os.environ.get("KP_CHANGE", ""))
-    except ValueError:
+        with os.fdopen(3, "r", encoding="utf-8") as source:
+            change = json.loads(source.read())
+    except (OSError, ValueError):
         print("Invalid change", file=sys.stderr)
         return 1
     if not isinstance(change, dict) or change.get("mode") not in ("edit", "add", "recycle", "group-add", "group-rename", "group-recycle"):
@@ -508,7 +528,7 @@ def cmd_apply():
         moved = times.find("LocationChanged")
         if moved is None:
             moved = ET.SubElement(times, "LocationChanged")
-        moved.text = now
+        moved.text = newer_stamp(moved, now)
         sys.stdout.buffer.write(ET.tostring(root, encoding="utf-8", xml_declaration=True))
         return 0
 
@@ -558,7 +578,7 @@ def cmd_apply():
     modified = times.find("LastModificationTime")
     if modified is None:
         modified = ET.SubElement(times, "LastModificationTime")
-    modified.text = now
+    modified.text = newer_stamp(modified, now)
 
     sys.stdout.buffer.write(ET.tostring(root, encoding="utf-8", xml_declaration=True))
     return 0

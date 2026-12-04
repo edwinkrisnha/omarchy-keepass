@@ -69,13 +69,13 @@ Press **E** or click the pencil to edit the entry.
 
 Click **+** in the header to add an entry. It goes into the group of the selected row unless you choose another. In an entry's details, press **E** or click the pencil to edit its title, username, password, URL, and notes. In either form, the dice button generates a 24-character password and the eye shows it. Ctrl+S saves and Esc cancels. When editing, the password only changes if you type or generate a new one.
 
-How a save works: `kp-helper` exports the database, applies the change to that entry (matched by UUID, so entries that share a title are fine), imports the result into a temporary database under `$XDG_RUNTIME_DIR`, and runs `keepassxc-cli merge` into your file. The plaintext export only goes through pipes, never to disk. The merge keeps the entry's previous version in its history, and leaves your database's encryption settings and everything else alone. Before each save, the previous file is copied to `<name>.old.kdbx`, the same name KeePassXC uses for its own backups.
+How a save works: `kp-helper` exports the database, applies the change to that entry (matched by UUID, so entries that share a title are fine), imports the result into a temporary database under `$XDG_RUNTIME_DIR`, and runs `keepassxc-cli merge` into your file. The plaintext export only goes through pipes, never to disk. The merge keeps the entry's previous version in its history, and leaves your database's encryption settings and everything else alone. Before each save, the previous file is copied to `<name>.old.kdbx`, the same name KeePassXC uses for its own backups. The copy is checked before it replaces the old backup, so a failed copy never leaves you without one.
 
 ### Deleting entries
 
 In an entry's details, press **Del** or click the trash button, then confirm. As in KeePassXC, the entry moves to the Recycle Bin, where you can restore it from KeePassXC. If the database has the Recycle Bin turned off, the confirmation says the delete is permanent.
 
-When the Recycle Bin exists, the entry is moved there with the same export-and-merge as a save, matched by UUID. Otherwise the panel uses `keepassxc-cli rm`, which creates the Recycle Bin (or deletes for good when it's off). `rm` finds entries by `group/title`, so the panel only uses it when that path is unique. An entry that shares its title with another in the same group, in a database that has never had a Recycle Bin, has to be deleted in KeePassXC. Deletes keep the same `<name>.old.kdbx` backup as saves.
+When the Recycle Bin exists, the entry is moved there with the same export-and-merge as a save, matched by UUID. Otherwise the panel uses `keepassxc-cli rm`, which creates the Recycle Bin (or deletes for good when it's off). `rm` finds entries by `group/title`, so the panel only uses it when that path is unique. An entry that shares its title with another in the same group, in a database that has never had a Recycle Bin, has to be deleted in KeePassXC. Deletes keep the same `<name>.old.kdbx` backup as saves. The delete only goes ahead if it still matches what you confirmed: if the database changed in between (for example, the Recycle Bin was turned off), nothing is deleted and the panel asks you to confirm again.
 
 ### Groups
 
@@ -131,7 +131,7 @@ You can also set them from the command line, for example `omarchy bar set edwin.
 ## Security notes
 
 - While the database is unlocked, the shell process holds the master password in memory. Locking, auto-lock, or a failed reload clears it. Every action reopens the database with `keepassxc-cli`, which runs the key derivation function again. With strong KDF settings, each copy can take about a second.
-- The master password goes to `keepassxc-cli` on stdin and to the helper script through an environment variable, so it never appears in process arguments (`ps`).
+- Secrets never go in process arguments or environment variables, which other processes can read through `/proc`. The panel writes the master password, and any new password you save, to the helper's stdin. The helper passes them on to `keepassxc-cli` and `kp-xml` only through pipes and file descriptors.
 - When the database opens, `kp-helper` and `kp-xml` turn the XML export into entry metadata: UUID, title, username, URL, group, and whether the entry has TOTP. Passwords, notes, and TOTP seeds don't reach the shell then; notes and unprotected custom attributes load only for an entry whose details you open, and a password only when you reveal it. When you copy one, the helper exports the database again and takes just that field from the entry with that UUID. TOTP codes are computed locally from the entry's `otp` URI or legacy `TOTP Seed`/`TOTP Settings`, including Steam codes.
 - Copied secrets are marked with `wl-copy --sensitive`. Omarchy's clipboard history and other managers that respect that hint don't record them.
 - The widget displays all database text as plain text, and notification bodies are markup-escaped.
@@ -139,7 +139,7 @@ You can also set them from the command line, for example `omarchy bar set edwin.
 
 ## Limitations
 
-- Field references are resolved only in the `{REF:<field>@I:<uuid>}` form (by UUID), which is what KeePassXC creates. References that search by title or other fields are copied as they are.
+- Field references are resolved only when you copy a field, and only in the `{REF:<field>@I:<uuid>}` form (by UUID), which is what KeePassXC creates. References that search by title or other fields are copied as they are. The details view and the editor show notes and custom fields as stored, so a reference to another entry's password stays a reference and is never shown or saved as plain text.
 - Entries in the Recycle Bin are hidden.
 - YubiKey challenge-response isn't supported.
 - Each monitor's bar has its own panel and its own lock state. `omarchy-shell edwin.keepass lock` locks all of them.

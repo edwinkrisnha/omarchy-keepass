@@ -12,9 +12,9 @@
 #                                  custom fields, and attachment names.
 #   kp-helper reveal               Print the $KP_UUID entry's password, for
 #                                  the details view's reveal toggle.
-#   kp-helper save                 Apply the change in $KP_CHANGE (see kp-xml
-#                                  apply) to the database. Prints the entry's
-#                                  or group's UUID. Keeps a backup as <name>.old.kdbx.
+#   kp-helper save                 Apply the change (see kp-xml apply) to the
+#                                  database. Prints the entry's or group's
+#                                  UUID. Keeps a backup as <name>.old.kdbx.
 #   kp-helper delete               Move the $KP_UUID entry to the Recycle Bin
 #                                  (or delete it, if the bin is off). Prints
 #                                  "recycled" or "deleted".
@@ -23,21 +23,24 @@
 #   kp-helper generate             Print a new random password.
 #   kp-helper remember             Save $KP_DB as the last-used database.
 #
-# Inputs come from the environment, never argv, so they don't show up in
-# `ps`: KP_DB, KP_KEYFILE (optional), KP_PASSWORD, KP_UUID,
-# KP_CLEAR_SECONDS (clipboard auto-clear, 0 disables).
+# Secrets come in on stdin, never in the environment or argv (both of which
+# other processes can read): line 1 is the master password (empty for a
+# key-file-only database), line 2 the change for `save`, as one line of
+# JSON. Inside this script they only travel through pipes and file
+# descriptors. Everything else is non-secret and comes from the
+# environment: KP_DB, KP_KEYFILE (optional), KP_UUID, KP_FIELD,
+# KP_CLEAR_SECONDS (clipboard auto-clear, 0 disables), and KP_EXPECT for
+# deletes (the plan the user confirmed, as "<method>:<permanent>").
 #
 # Exit codes: 0 ok, 1 other error (message on stderr), 2 invalid
 # credentials, 3 database not found, 4 key file not found, 5 entry has no
-# such attribute / not found.
+# such attribute / not found, 6 the delete no longer matches what the user
+# confirmed.
 
 set -uo pipefail
 
 cmd=${1:-}
 attr=${2:-}
-
-pw=${KP_PASSWORD-}
-unset KP_PASSWORD
 
 db=${KP_DB:-}
 db=${db/#\~/$HOME}
@@ -59,6 +62,12 @@ if [[ $cmd == remember ]]; then
   mkdir -p "$state_dir" && printf '%s\n' "$db" >"$state_dir/database"
   exit
 fi
+
+# Every other command reads the secrets from stdin.
+pw=""
+change=""
+IFS= read -r pw || true
+IFS= read -r change || true
 
 [[ -n $db && -f $db ]] || fail 3 "Database not found: $db"
 [[ -z $keyfile || -f $keyfile ]] || fail 4 "Key file not found: $keyfile"
@@ -101,21 +110,34 @@ report_error() {
 here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 xml() { python3 -I "$here/kp-xml" "$@"; }
 
-# Same naming as KeePassXC's own "backup database before saving".
-backup_database() {
-  local backup="${db%.kdbx}.old.kdbx"
-  [[ $backup == "$db" ]] && backup="$db.old"
-  cp -p --remove-destination -- "$db" "$backup" || fail 1 "Couldn't write the backup $backup"
+# Reads one field of the change JSON, which comes in on a pipe.
+change_field() {
+  printf '%s' "$change" | python3 -I -c 'import json, sys; print(json.load(sys.stdin).get(sys.argv[1], ""))' "$1" 2>/dev/null
 }
 
-# Applies $KP_CHANGE (see kp-xml apply) to the database: export, apply,
+# Same naming as KeePassXC's own "backup database before saving". The copy
+# is staged next to the backup and checked before it replaces the old one,
+# so a failed copy never leaves you without a backup; the rename replaces a
+# symlink itself rather than writing through it.
+backup_database() {
+  local backup="${db%.kdbx}.old.kdbx" staged
+  [[ $backup == "$db" ]] && backup="$db.old"
+  staged=$(mktemp -- "$backup.XXXXXX") || fail 1 "Couldn't write the backup $backup"
+  if ! cp -p -- "$db" "$staged" || ! cmp -s -- "$db" "$staged"; then
+    rm -f -- "$staged"
+    fail 1 "Couldn't write the backup $backup"
+  fi
+  mv -fT -- "$staged" "$backup" || { rm -f -- "$staged"; fail 1 "Couldn't write the backup $backup"; }
+}
+
+# Applies $change (see kp-xml apply) to the database: export, apply,
 # import into a temporary database, back up, and merge back by UUID.
 merge_change() {
   local status tmp_pw xml_doc
-  # Export, apply the change, and hold the result in memory: the
-  # plaintext XML only ever travels through pipes.
+  # Export, apply the change (handed over on fd 3), and hold the result in
+  # memory: the plaintext XML only ever travels through pipes.
   xml_doc=$(
-    kp export -f xml "$db" | xml apply
+    kp export -f xml "$db" | xml apply 3< <(printf '%s' "$change")
     exit $((PIPESTATUS[0] ? 100 : PIPESTATUS[1]))
   )
   status=$?
@@ -168,13 +190,13 @@ case $cmd in
     ;;
 
   save)
-    [[ -n ${KP_CHANGE:-} ]] || fail 1 "No change given"
-    mode=$(python3 -I -c 'import json, os; print(json.loads(os.environ["KP_CHANGE"]).get("mode", ""))' 2>/dev/null)
+    [[ -n $change ]] || fail 1 "No change given"
+    mode=$(change_field mode)
     if [[ $mode == add || $mode == group-add ]]; then
       # The new entry's/group's UUID is decided here so it can be reported back.
       new_uuid=$(python3 -I -c 'import base64, uuid; print(base64.b64encode(uuid.uuid4().bytes).decode())')
-      KP_CHANGE=$(python3 -I -c 'import json, os, sys; c = json.loads(os.environ["KP_CHANGE"]); c["uuid"] = sys.argv[1]; print(json.dumps(c))' "$new_uuid")
-      export KP_CHANGE
+      change=$(printf '%s' "$change" | python3 -I -c 'import json, sys; c = json.load(sys.stdin); c["uuid"] = sys.argv[1]; print(json.dumps(c))' "$new_uuid") ||
+        fail 1 "Invalid change"
     elif [[ $mode != edit && $mode != group-rename ]]; then
       fail 1 "Invalid change"
     fi
@@ -184,13 +206,14 @@ case $cmd in
     if [[ $mode == add || $mode == group-add ]]; then
       printf '%s\n' "$new_uuid"
     else
-      python3 -I -c 'import json, os; print(json.loads(os.environ["KP_CHANGE"])["uuid"])'
+      change_field uuid
     fi
     ;;
 
   delete | delete-group)
     # Prints what happened: "recycled" or "deleted".
     [[ -n ${KP_UUID:-} ]] || fail 1 "No entry given"
+    [[ -n ${KP_EXPECT:-} ]] || fail 1 "No confirmed delete plan given"
     [[ $cmd == delete-group ]] && export KP_KIND=group
     plan=$(
       kp export -f xml "$db" | xml delete-plan
@@ -208,12 +231,16 @@ case $cmd in
     if [[ $method == rm && ( $path != /* || $path == *$'\n'* ) ]]; then
       fail 1 "Refusing an unexpected path"
     fi
+    # The user confirmed a specific outcome (recycle, or delete for good).
+    # If the database changed since, don't do something else.
+    if [[ $KP_EXPECT != "$method:$permanent" ]]; then
+      fail 6 "The database changed since you confirmed. Review the entry and confirm again."
+    fi
     case $method in
       recycle)
         recycle_mode=recycle
         [[ $cmd == delete-group ]] && recycle_mode=group-recycle
-        KP_CHANGE=$(python3 -I -c 'import json, sys; print(json.dumps({"mode": sys.argv[2], "uuid": sys.argv[1]}))' "$KP_UUID" "$recycle_mode")
-        export KP_CHANGE
+        change=$(python3 -I -c 'import json, sys; print(json.dumps({"mode": sys.argv[2], "uuid": sys.argv[1]}))' "$KP_UUID" "$recycle_mode")
         merge_change
         echo recycled
         ;;
@@ -260,11 +287,12 @@ case $cmd in
     clear=${KP_CLEAR_SECONDS:-0}
     if [[ $attr == password || $attr == totp || $attr == field ]] && [[ $clear =~ ^[0-9]+$ ]] && ((clear > 0)); then
       # Clear only if the clipboard still holds what we put there. The
-      # hash travels by env, not argv.
-      KP_HASH=$(printf '%s' "$value" | sha256sum) KP_CLEAR=$clear setsid -f /usr/bin/bash -c '
+      # value's hash goes to the timer on a pipe, not in its environment.
+      printf '%s\n' "$(printf '%s' "$value" | sha256sum)" | KP_CLEAR=$clear setsid -f /usr/bin/bash -c '
+        IFS= read -r expected
         sleep "$KP_CLEAR"
-        [[ "$(wl-paste -n 2>/dev/null | sha256sum)" == "$KP_HASH" ]] && wl-copy --clear
-      ' </dev/null >/dev/null 2>&1
+        [[ "$(wl-paste -n 2>/dev/null | sha256sum)" == "$expected" ]] && wl-copy --clear
+      ' >/dev/null 2>&1
     fi
     unset value
     ;;

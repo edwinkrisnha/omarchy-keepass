@@ -148,5 +148,6 @@
   "notify.groupRenamed": "Group renamed",
   "notify.groupRecycled": "Group moved to Recycle Bin",
   "notify.groupDeleted": "Group deleted",
-  "hint.groupForm": "Enter: save · Esc: cancel"
+  "hint.groupForm": "Enter: save · Esc: cancel",
+  "delete.changed": "The database changed since you confirmed, so nothing was deleted. Check the entry and confirm again."
 }

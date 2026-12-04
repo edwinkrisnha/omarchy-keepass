@@ -473,8 +473,7 @@ Item {
       if (Object.keys(change).length === 2) { root.closeEditor(); return }
     }
     root.editorError = ""
-    saveProc.environment = root.helperEnv({ KP_CHANGE: JSON.stringify(change) })
-    saveProc.running = true
+    root.runHelper(saveProc, {}, change)
   }
 
   function finishSave(exitCode) {
@@ -494,7 +493,7 @@ Item {
     root.loadEntries()
   }
 
-  Process {
+  HelperProcess {
     id: saveProc
     command: ["/usr/bin/timeout", "120", "/usr/bin/bash", root.helperPath, "save"]
     stdout: StdioCollector { id: saveOut }
@@ -585,8 +584,7 @@ Item {
       return
     }
     root.groupFormError = ""
-    groupSaveProc.environment = root.helperEnv({ KP_CHANGE: JSON.stringify(change) })
-    groupSaveProc.running = true
+    root.runHelper(groupSaveProc, {}, change)
   }
 
   function finishGroupSave(exitCode) {
@@ -638,14 +636,19 @@ Item {
     var g = root.confirmGroup
     if (!g || g.method === "refuse" || groupDeleteProc.running) return
     root.touch()
-    groupDeleteProc.environment = root.helperEnv({ KP_UUID: g.uuid })
-    groupDeleteProc.running = true
+    // The helper only acts if the plan still matches what was confirmed.
+    root.runHelper(groupDeleteProc, { KP_UUID: g.uuid, KP_EXPECT: g.method + ":" + (g.permanent ? 1 : 0) })
   }
 
   function finishGroupDelete(exitCode) {
     groupDeleteProc.environment = ({})
     var g = root.confirmGroup
     root.confirmGroup = null
+    if (exitCode === 6) {
+      root.loadEntries()
+      root.errorText = strings.t("delete.changed")
+      return
+    }
     if (exitCode !== 0) {
       var detail = String(groupDeleteErr.text || "").trim().split("\n")[0].slice(0, 300)
       root.errorText = strings.t("delete.failed").arg(
@@ -658,14 +661,14 @@ Item {
     root.loadEntries()
   }
 
-  Process {
+  HelperProcess {
     id: groupSaveProc
     command: ["/usr/bin/timeout", "120", "/usr/bin/bash", root.helperPath, "save"]
     stderr: StdioCollector { id: groupSaveErr }
     onExited: function(exitCode) { root.finishGroupSave(exitCode) }
   }
 
-  Process {
+  HelperProcess {
     id: groupDeleteProc
     command: ["/usr/bin/timeout", "120", "/usr/bin/bash", root.helperPath, "delete-group"]
     stdout: StdioCollector { id: groupDeleteOut }
@@ -681,8 +684,7 @@ Item {
     root.detailEntry = entry
     root.errorText = ""
     detailProc.running = false
-    detailProc.environment = root.helperEnv({ KP_UUID: entry.uuid })
-    detailProc.running = true
+    root.runHelper(detailProc, { KP_UUID: entry.uuid })
     Qt.callLater(root.focusInput)
   }
 
@@ -740,14 +742,24 @@ Item {
     var e = root.detailEntry
     if (!e || deleteProc.running || !root.detailData || root.detailData.deleteMethod === "refuse") return
     root.touch()
-    deleteProc.environment = root.helperEnv({ KP_UUID: e.uuid })
-    deleteProc.running = true
+    // The helper only acts if the plan still matches what was confirmed.
+    root.runHelper(deleteProc, {
+      KP_UUID: e.uuid,
+      KP_EXPECT: root.detailData.deleteMethod + ":" + (root.detailData.deletePermanent ? 1 : 0)
+    })
   }
 
   function finishDelete(exitCode) {
     deleteProc.environment = ({})
     root.confirmDelete = false
     var label = root.detailEntry ? root.entryLabel(root.detailEntry) : ""
+    if (exitCode === 6) {
+      // The plan changed (e.g. the Recycle Bin was turned off): reload the
+      // details so the next confirmation says what would really happen.
+      if (root.detailEntry) root.openDetails(root.detailEntry)
+      root.errorText = strings.t("delete.changed")
+      return
+    }
     if (exitCode !== 0) {
       var detail = String(deleteErr.text || "").trim().split("\n")[0].slice(0, 300)
       root.errorText = strings.t("delete.failed").arg(
@@ -769,8 +781,7 @@ Item {
       return
     }
     if (revealProc.running) return
-    revealProc.environment = root.helperEnv({ KP_UUID: root.detailEntry.uuid })
-    revealProc.running = true
+    root.runHelper(revealProc, { KP_UUID: root.detailEntry.uuid })
   }
 
   function finishReveal(exitCode) {
@@ -814,15 +825,26 @@ Item {
       title, root.escapeMarkup(body || "")])
   }
 
+  // Non-secret inputs for kp-helper. Secrets never go in the environment
+  // (readable through /proc and inherited by every child process); runHelper
+  // writes them to the helper's stdin instead.
   function helperEnv(extra) {
     var env = {
       KP_DB: root.databasePath,
       KP_KEYFILE: root.keyFile,
-      KP_PASSWORD: root.masterPassword,
       KP_CLEAR_SECONDS: String(root.clipboardSeconds)
     }
     for (var k in extra) env[k] = extra[k]
     return env
+  }
+
+  // Starts a HelperProcess: non-secret env, plus the master password and an
+  // optional change (one line of JSON) on stdin.
+  function runHelper(proc, extraEnv, change) {
+    proc.environment = root.helperEnv(extraEnv || {})
+    proc.payload = root.masterPassword + "\n" + (change ? JSON.stringify(change) : "") + "\n"
+    proc.stdinEnabled = true
+    proc.running = true
   }
 
   function errorFor(exitCode, stderrText) {
@@ -904,8 +926,7 @@ Item {
     root.errorText = ""
     root.pendingEntries = []
     root.pendingGroups = []
-    listProc.environment = root.helperEnv({})
-    listProc.running = true
+    root.runHelper(listProc, {})
   }
 
   function finishList(exitCode) {
@@ -995,8 +1016,7 @@ Item {
     root.pendingField = field || ""
     root.pendingLabel = root.entryLabel(entry)
     copyProc.command = ["/usr/bin/timeout", "30", "/usr/bin/bash", root.helperPath, "copy", attr]
-    copyProc.environment = root.helperEnv({ KP_UUID: entry.uuid, KP_FIELD: field || "" })
-    copyProc.running = true
+    root.runHelper(copyProc, { KP_UUID: entry.uuid, KP_FIELD: field || "" })
   }
 
   function finishCopy(exitCode) {
@@ -1029,7 +1049,7 @@ Item {
   }
 
   // ── Processes ────────────────────────────────────────────────────────
-  Process {
+  HelperProcess {
     id: listProc
     command: ["/usr/bin/timeout", "60", "/usr/bin/bash", root.helperPath, "list"]
     stdout: SplitParser {
@@ -1063,13 +1083,13 @@ Item {
     onExited: function(exitCode) { root.finishList(exitCode) }
   }
 
-  Process {
+  HelperProcess {
     id: copyProc
     stderr: StdioCollector { id: copyErr }
     onExited: function(exitCode) { root.finishCopy(exitCode) }
   }
 
-  Process {
+  HelperProcess {
     id: detailProc
     command: ["/usr/bin/timeout", "60", "/usr/bin/bash", root.helperPath, "details"]
     stdout: StdioCollector { id: detailOut }
@@ -1077,7 +1097,7 @@ Item {
     onExited: function(exitCode) { root.finishDetails(exitCode) }
   }
 
-  Process {
+  HelperProcess {
     id: deleteProc
     command: ["/usr/bin/timeout", "120", "/usr/bin/bash", root.helperPath, "delete"]
     stdout: StdioCollector { id: deleteOut }
@@ -1085,7 +1105,7 @@ Item {
     onExited: function(exitCode) { root.finishDelete(exitCode) }
   }
 
-  Process {
+  HelperProcess {
     id: revealProc
     command: ["/usr/bin/timeout", "60", "/usr/bin/bash", root.helperPath, "reveal"]
     stdout: StdioCollector { id: revealOut }
@@ -1159,6 +1179,19 @@ Item {
     repeat: false
     running: false
     onTriggered: if (root.autoLockMinutes > 0) root.lock()
+  }
+
+  // A kp-helper run that gets its secrets on stdin: once started, it writes
+  // the payload and closes stdin, so nothing secret sits in its
+  // environment or argv.
+  component HelperProcess: Process {
+    property string payload: ""
+    stdinEnabled: true
+    onStarted: {
+      write(payload)
+      payload = ""
+      stdinEnabled = false
+    }
   }
 
   // ── UI ───────────────────────────────────────────────────────────────

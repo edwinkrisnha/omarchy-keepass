@@ -26,7 +26,7 @@ Item {
   // `omarchy bar set` stores plain values as strings, so "true"/"false"
   // count too.
   function settingBool(name, fallback) {
-    var v = setting(name, fallback)
+    let v = setting(name, fallback)
     return v === true || v === "true"
   }
   readonly property bool closeOnCopy: settingBool("closeOnCopy", true)
@@ -40,8 +40,8 @@ Item {
   property var pendingSettings: ({})
 
   function saveSetting(key, value) {
-    var next = {}
-    for (var k in root.pendingSettings) next[k] = root.pendingSettings[k]
+    let next = {}
+    for (let k in root.pendingSettings) next[k] = root.pendingSettings[k]
     next[key] = value
     root.pendingSettings = next
     root.flushSettings()
@@ -49,12 +49,12 @@ Item {
 
   function flushSettings() {
     if (settingProc.running) return
-    var keys = Object.keys(root.pendingSettings)
+    let keys = Object.keys(root.pendingSettings)
     if (keys.length === 0) return
-    var key = keys[0]
-    var value = root.pendingSettings[key]
-    var rest = {}
-    for (var i = 1; i < keys.length; i++) rest[keys[i]] = root.pendingSettings[keys[i]]
+    let key = keys[0]
+    let value = root.pendingSettings[key]
+    let rest = {}
+    for (let i = 1; i < keys.length; i++) rest[keys[i]] = root.pendingSettings[keys[i]]
     root.pendingSettings = rest
     settingProc.command = ["/usr/bin/omarchy-bar", "set", root.moduleId, key, JSON.stringify(value), "--json"]
     settingProc.running = true
@@ -110,11 +110,11 @@ Item {
   readonly property string pickerPath: decodeURIComponent(String(Qt.resolvedUrl("pick-database")).replace(/^file:\/\//, ""))
   readonly property string stateFile: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/omarchy-keepass/database"
   readonly property string databaseName: {
-    var p = root.databasePath.replace(/\/+$/, "")
+    let p = root.databasePath.replace(/\/+$/, "")
     return p.slice(p.lastIndexOf("/") + 1)
   }
 
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color muted: Util.alpha(foreground, 0.72)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
@@ -126,14 +126,14 @@ Item {
   }
 
   readonly property var tree: {
-    var top = { groups: {}, entries: [], count: 0 }
-    for (var i = 0; i < root.entries.length; i++) {
-      var e = root.entries[i]
-      var node = top
-      var path = ""
-      var parts = e.group === "" ? [] : e.group.split("/")
+    let top = { groups: {}, entries: [], count: 0 }
+    for (let i = 0; i < root.entries.length; i++) {
+      let e = root.entries[i]
+      let node = top
+      let path = ""
+      let parts = e.group === "" ? [] : e.group.split("/")
       top.count++
-      for (var j = 0; j < parts.length; j++) {
+      for (let j = 0; j < parts.length; j++) {
         path = path === "" ? parts[j] : path + "/" + parts[j]
         if (!node.groups[parts[j]])
           node.groups[parts[j]] = { name: parts[j], path: path, groups: {}, entries: [], count: 0 }
@@ -143,11 +143,11 @@ Item {
       node.entries.push(e)
     }
     // Groups with no entries come from the group list.
-    for (var g = 0; g < root.groups.length; g++) {
-      var gparts = root.groups[g].path === "" ? [] : root.groups[g].path.split("/")
-      var gnode = top
-      var gpath = ""
-      for (var k = 0; k < gparts.length; k++) {
+    for (let g = 0; g < root.groups.length; g++) {
+      let gparts = root.groups[g].path === "" ? [] : root.groups[g].path.split("/")
+      let gnode = top
+      let gpath = ""
+      for (let k = 0; k < gparts.length; k++) {
         gpath = gpath === "" ? gparts[k] : gpath + "/" + gparts[k]
         if (!gnode.groups[gparts[k]])
           gnode.groups[gparts[k]] = { name: gparts[k], path: gpath, groups: {}, entries: [], count: 0 }
@@ -158,17 +158,17 @@ Item {
   }
 
   function flattenTree(node, depth, out) {
-    var names = Object.keys(node.groups).sort(root.compareText)
-    for (var i = 0; i < names.length; i++) {
-      var g = node.groups[names[i]]
-      var open = root.expanded[g.path] === true
+    let names = Object.keys(node.groups).sort(root.compareText)
+    for (let i = 0; i < names.length; i++) {
+      let g = node.groups[names[i]]
+      let open = root.expanded[g.path] === true
       out.push({ kind: "group", depth: depth, path: g.path, name: g.name, count: g.count, open: open })
       if (open) root.flattenTree(g, depth + 1, out)
     }
-    var items = node.entries.slice().sort(function(a, b) {
+    let items = node.entries.slice().sort(function(a, b) {
       return root.compareText(a.title, b.title) || root.compareText(a.username, b.username)
     })
-    for (var k = 0; k < items.length; k++)
+    for (let k = 0; k < items.length; k++)
       out.push({ kind: "entry", depth: depth, entry: items[k], showGroup: false })
     return out
   }
@@ -176,26 +176,26 @@ Item {
   // ── Search (flat, ranked) ────────────────────────────────────────────
   readonly property var searchRows: {
     if (!root.searching) return []
-    var q = root.filterText.trim().toLowerCase()
-    var terms = q.split(/\s+/)
-    var scored = []
-    for (var i = 0; i < root.entries.length; i++) {
-      var e = root.entries[i]
-      var title = e.title.toLowerCase()
-      var hay = title + "\n" + e.username.toLowerCase() + "\n" + e.url.toLowerCase() + "\n" + e.group.toLowerCase()
-      var ok = true
-      for (var t = 0; t < terms.length; t++) if (hay.indexOf(terms[t]) === -1) { ok = false; break }
+    let q = root.filterText.trim().toLowerCase()
+    let terms = q.split(/\s+/)
+    let scored = []
+    for (let i = 0; i < root.entries.length; i++) {
+      let e = root.entries[i]
+      let title = e.title.toLowerCase()
+      let hay = title + "\n" + e.username.toLowerCase() + "\n" + e.url.toLowerCase() + "\n" + e.group.toLowerCase()
+      let ok = true
+      for (let t = 0; t < terms.length; t++) if (hay.indexOf(terms[t]) === -1) { ok = false; break }
       if (!ok) continue
       // Title matches rank above username/URL/group matches.
-      var score = title === q ? 0 : title.indexOf(q) === 0 ? 1 : title.indexOf(q) !== -1 ? 2 : 3
+      let score = title === q ? 0 : title.indexOf(q) === 0 ? 1 : title.indexOf(q) !== -1 ? 2 : 3
       scored.push({ score: score, entry: e })
     }
     scored.sort(function(a, b) {
       return a.score - b.score || root.compareText(a.entry.title, b.entry.title)
         || root.compareText(a.entry.group, b.entry.group) || root.compareText(a.entry.username, b.entry.username)
     })
-    var out = []
-    for (var k = 0; k < scored.length; k++)
+    let out = []
+    for (let k = 0; k < scored.length; k++)
       out.push({ kind: "entry", depth: 0, entry: scored[k].entry, showGroup: true })
     return out
   }
@@ -206,8 +206,8 @@ Item {
   readonly property var selectedRow: rows.length > 0 ? rows[Math.min(selectedIndex, rows.length - 1)] : null
   readonly property var selectedEntry: selectedRow && selectedRow.kind === "entry" ? selectedRow.entry : null
   readonly property bool allExpanded: {
-    var any = false
-    for (var i = 0; i < rows.length; i++) {
+    let any = false
+    for (let i = 0; i < rows.length; i++) {
       if (rows[i].kind !== "group") continue
       any = true
       if (!rows[i].open) return false
@@ -285,11 +285,11 @@ Item {
   // Replacing the rows array resets the ListView, so keep its scroll
   // position across a fold/unfold.
   function setExpanded(path, open) {
-    var next = {}
-    for (var k in root.expanded) next[k] = root.expanded[k]
+    let next = {}
+    for (let k in root.expanded) next[k] = root.expanded[k]
     if (open) next[path] = true
     else delete next[path]
-    var y = entryList.contentY
+    let y = entryList.contentY
     root.expanded = next
     entryList.contentY = Math.max(0, Math.min(y, entryList.contentHeight - entryList.height))
   }
@@ -301,10 +301,10 @@ Item {
 
   function setAllExpanded(open) {
     root.touch()
-    var next = {}
+    let next = {}
     if (open) {
       (function walk(node) {
-        for (var name in node.groups) {
+        for (let name in node.groups) {
           next[node.groups[name].path] = true
           walk(node.groups[name])
         }
@@ -318,12 +318,12 @@ Item {
   function parentPath(row) {
     if (!row) return ""
     if (row.kind === "entry") return row.entry.group
-    var i = row.path.lastIndexOf("/")
+    let i = row.path.lastIndexOf("/")
     return i === -1 ? "" : row.path.slice(0, i)
   }
 
   function selectGroup(path) {
-    for (var i = 0; i < root.rows.length; i++) {
+    for (let i = 0; i < root.rows.length; i++) {
       if (root.rows[i].kind === "group" && root.rows[i].path === path) {
         root.select(i)
         return
@@ -340,7 +340,7 @@ Item {
   // Right: open a group, or step into it. Left: close a group, or step out
   // to the parent group.
   function expandSelected() {
-    var row = root.selectedRow
+    let row = root.selectedRow
     if (!row) return
     if (row.kind === "entry") { root.openDetails(row.entry); return }
     if (!row.open) root.toggleGroup(row.path)
@@ -348,13 +348,13 @@ Item {
   }
 
   function collapseSelected() {
-    var row = root.selectedRow
+    let row = root.selectedRow
     if (!row) return
     if (row.kind === "group" && row.open) {
       root.toggleGroup(row.path)
       return
     }
-    var parent = root.parentPath(row)
+    let parent = root.parentPath(row)
     if (parent !== "") {
       root.setExpanded(parent, false)
       root.selectGroup(parent)
@@ -383,12 +383,12 @@ Item {
   property string pendingSelectUuid: ""
 
   readonly property string backupName: {
-    var name = root.databaseName
+    let name = root.databaseName
     return /\.kdbx$/i.test(name) ? name.replace(/\.kdbx$/i, ".old.kdbx") : name + ".old"
   }
 
   function groupUuidForPath(path) {
-    for (var i = 0; i < root.groups.length; i++)
+    for (let i = 0; i < root.groups.length; i++)
       if (root.groups[i].path === path) return root.groups[i].uuid
     return ""
   }
@@ -409,8 +409,8 @@ Item {
     if (!root.unlocked) return
     root.touch()
     // Default to the group of whatever is selected.
-    var row = root.selectedRow
-    var path = !row ? "" : row.kind === "group" ? row.path : row.entry.group
+    let row = root.selectedRow
+    let path = !row ? "" : row.kind === "group" ? row.path : row.entry.group
     root.editorMode = "add"
     root.editorUuid = ""
     root.editorGroup = root.groupUuidForPath(path) || root.groupUuidForPath("")
@@ -421,7 +421,7 @@ Item {
   }
 
   function openEdit() {
-    var e = root.detailEntry
+    let e = root.detailEntry
     if (!e || !root.detailData) return
     root.touch()
     root.editorMode = "edit"
@@ -453,9 +453,9 @@ Item {
   function saveEditor() {
     if (saveProc.running || !root.showingEditor) return
     root.touch()
-    var title = titleField.text
+    let title = titleField.text
     if (title.trim() === "") { root.editorError = strings.t("editor.titleRequired"); return }
-    var change
+    let change
     if (root.editorMode === "add") {
       if (root.editorGroup === "") { root.editorError = strings.t("editor.groupRequired"); return }
       change = {
@@ -464,7 +464,7 @@ Item {
       }
     } else {
       change = { mode: "edit", uuid: root.editorUuid }
-      var o = root.editorOriginal
+      let o = root.editorOriginal
       if (title !== o.title) change.title = title
       if (usernameField.text !== o.username) change.username = usernameField.text
       if (urlField.text !== o.url) change.url = urlField.text
@@ -479,12 +479,12 @@ Item {
   function finishSave(exitCode) {
     saveProc.environment = ({})
     if (exitCode !== 0) {
-      var detail = String(saveErr.text || "").trim().split("\n")[0].slice(0, 300)
+      let detail = String(saveErr.text || "").trim().split("\n")[0].slice(0, 300)
       root.editorError = strings.t("editor.saveFailed").arg(
         exitCode === 2 || exitCode === 3 || exitCode === 4 || exitCode === 124 ? root.errorFor(exitCode, saveErr.text) : (detail || ("exit " + exitCode)))
       return
     }
-    var uuid = String(saveOut.text || "").trim().split("\n")[0].slice(0, 64)
+    let uuid = String(saveOut.text || "").trim().split("\n")[0].slice(0, 64)
     root.notify(root.editorMode === "add" ? strings.t("notify.added") : strings.t("notify.saved"),
       titleField.text + (usernameField.text !== "" ? " (" + usernameField.text + ")" : ""))
     root.closeEditor()
@@ -506,7 +506,7 @@ Item {
     command: ["/usr/bin/timeout", "10", "/usr/bin/bash", root.helperPath, "generate"]
     stdout: StdioCollector { id: generateOut }
     onExited: function(exitCode) {
-      var pw = String(generateOut.text || "").replace(/\n+$/, "")
+      let pw = String(generateOut.text || "").replace(/\n+$/, "")
       if (exitCode === 0 && pw !== "" && root.showingEditor) {
         passwordEditField.text = pw.slice(0, 4096)
         root.editorPasswordTouched = true
@@ -525,18 +525,18 @@ Item {
   property string pendingSelectGroupPath: ""
 
   function groupByPath(path) {
-    for (var i = 0; i < root.groups.length; i++)
+    for (let i = 0; i < root.groups.length; i++)
       if (root.groups[i].path === path) return root.groups[i]
     return null
   }
 
   function parentOfPath(path) {
-    var i = path.lastIndexOf("/")
+    let i = path.lastIndexOf("/")
     return i === -1 ? "" : path.slice(0, i)
   }
 
   function openGroupAdd(parentPath) {
-    var parent = root.groupByPath(parentPath || "")
+    let parent = root.groupByPath(parentPath || "")
     if (!root.unlocked || !parent) return
     root.touch()
     root.confirmGroup = null
@@ -550,7 +550,7 @@ Item {
   }
 
   function openGroupRename(path) {
-    var g = root.groupByPath(path)
+    let g = root.groupByPath(path)
     if (!root.unlocked || !g || g.path === "") return
     root.touch()
     root.confirmGroup = null
@@ -573,10 +573,10 @@ Item {
   function saveGroupForm() {
     if (groupSaveProc.running || !root.showingGroupForm) return
     root.touch()
-    var name = groupNameField.text
+    let name = groupNameField.text
     if (name.trim() === "") { root.groupFormError = strings.t("group.nameRequired"); return }
     if (name.indexOf("/") !== -1) { root.groupFormError = strings.t("group.noSlash"); return }
-    var change = root.groupFormMode === "add"
+    let change = root.groupFormMode === "add"
       ? { mode: "group-add", parent: root.groupFormUuid, name: name }
       : { mode: "group-rename", uuid: root.groupFormUuid, name: name }
     if (root.groupFormMode === "rename" && name === root.groupFormPath.slice(root.groupFormPath.lastIndexOf("/") + 1)) {
@@ -590,25 +590,25 @@ Item {
   function finishGroupSave(exitCode) {
     groupSaveProc.environment = ({})
     if (exitCode !== 0) {
-      var detail = String(groupSaveErr.text || "").trim().split("\n")[0].slice(0, 300)
+      let detail = String(groupSaveErr.text || "").trim().split("\n")[0].slice(0, 300)
       root.groupFormError = strings.t("editor.saveFailed").arg(
         exitCode === 2 || exitCode === 3 || exitCode === 4 || exitCode === 124 ? root.errorFor(exitCode, groupSaveErr.text) : (detail || ("exit " + exitCode)))
       return
     }
-    var name = groupNameField.text
-    var next = {}
-    var k
+    let name = groupNameField.text
+    let next = {}
+    let k
     if (root.groupFormMode === "add") {
-      var parentPath = root.groupFormPath
-      var newPath = parentPath === "" ? name : parentPath + "/" + name
+      let parentPath = root.groupFormPath
+      let newPath = parentPath === "" ? name : parentPath + "/" + name
       for (k in root.expanded) next[k] = root.expanded[k]
       if (parentPath !== "") next[parentPath] = true
       root.pendingSelectGroupPath = newPath
       root.notify(strings.t("notify.groupAdded"), newPath)
     } else {
       // Carry expanded state over to the renamed paths.
-      var oldPath = root.groupFormPath
-      var renamed = root.parentOfPath(oldPath) === "" ? name : root.parentOfPath(oldPath) + "/" + name
+      let oldPath = root.groupFormPath
+      let renamed = root.parentOfPath(oldPath) === "" ? name : root.parentOfPath(oldPath) + "/" + name
       for (k in root.expanded) {
         if (k === oldPath) next[renamed] = true
         else if (k.indexOf(oldPath + "/") === 0) next[renamed + k.slice(oldPath.length)] = true
@@ -623,17 +623,17 @@ Item {
   }
 
   function askDeleteGroup(path) {
-    var g = root.groupByPath(path)
+    let g = root.groupByPath(path)
     if (!g || g.path === "" || groupDeleteProc.running) return
     root.touch()
-    var node = root.tree
-    var parts = g.path.split("/")
-    for (var i = 0; i < parts.length && node; i++) node = node.groups[parts[i]]
+    let node = root.tree
+    let parts = g.path.split("/")
+    for (let i = 0; i < parts.length && node; i++) node = node.groups[parts[i]]
     root.confirmGroup = { uuid: g.uuid, path: g.path, method: g.deleteMethod, reason: g.deleteReason, count: node ? node.count : 0 }
   }
 
   function deleteGroup() {
-    var g = root.confirmGroup
+    let g = root.confirmGroup
     if (!g || g.method === "refuse" || groupDeleteProc.running) return
     root.touch()
     // The helper only acts if the plan still matches what was confirmed.
@@ -642,7 +642,7 @@ Item {
 
   function finishGroupDelete(exitCode) {
     groupDeleteProc.environment = ({})
-    var g = root.confirmGroup
+    let g = root.confirmGroup
     root.confirmGroup = null
     if (exitCode === 6) {
       root.loadEntries()
@@ -650,12 +650,12 @@ Item {
       return
     }
     if (exitCode !== 0) {
-      var detail = String(groupDeleteErr.text || "").trim().split("\n")[0].slice(0, 300)
+      let detail = String(groupDeleteErr.text || "").trim().split("\n")[0].slice(0, 300)
       root.errorText = strings.t("delete.failed").arg(
         exitCode === 2 || exitCode === 3 || exitCode === 4 || exitCode === 124 ? root.errorFor(exitCode, groupDeleteErr.text) : (detail || ("exit " + exitCode)))
       return
     }
-    var result = String(groupDeleteOut.text || "").trim()
+    let result = String(groupDeleteOut.text || "").trim()
     root.notify(result === "deleted" ? strings.t("notify.groupDeleted") : strings.t("notify.groupRecycled"), g ? g.path : "")
     if (g) root.pendingSelectGroupPath = root.parentOfPath(g.path)
     root.loadEntries()
@@ -704,13 +704,13 @@ Item {
     detailProc.environment = ({})
     if (!root.detailEntry) return
     if (exitCode !== 0) {
-      var detail = String(detailErr.text || "").trim().split("\n")[0].slice(0, 200)
+      let detail = String(detailErr.text || "").trim().split("\n")[0].slice(0, 200)
       root.detailError = exitCode === 5 && detail !== "" ? detail : root.errorFor(exitCode, detailErr.text)
       return
     }
     try {
-      var d = JSON.parse(String(detailOut.text || "").trim().split("\n")[0])
-      var fields = Array.isArray(d.fields) ? d.fields.slice(0, 50) : []
+      let d = JSON.parse(String(detailOut.text || "").trim().split("\n")[0])
+      let fields = Array.isArray(d.fields) ? d.fields.slice(0, 50) : []
       root.detailData = {
         notes: String(d.notes || "").slice(0, 20000),
         modified: String(d.modified || ""),
@@ -739,7 +739,7 @@ Item {
   }
 
   function deleteEntry() {
-    var e = root.detailEntry
+    let e = root.detailEntry
     if (!e || deleteProc.running || !root.detailData || root.detailData.deleteMethod === "refuse") return
     root.touch()
     // The helper only acts if the plan still matches what was confirmed.
@@ -752,7 +752,7 @@ Item {
   function finishDelete(exitCode) {
     deleteProc.environment = ({})
     root.confirmDelete = false
-    var label = root.detailEntry ? root.entryLabel(root.detailEntry) : ""
+    let label = root.detailEntry ? root.entryLabel(root.detailEntry) : ""
     if (exitCode === 6) {
       // The plan changed (e.g. the Recycle Bin was turned off): reload the
       // details so the next confirmation says what would really happen.
@@ -761,12 +761,12 @@ Item {
       return
     }
     if (exitCode !== 0) {
-      var detail = String(deleteErr.text || "").trim().split("\n")[0].slice(0, 300)
+      let detail = String(deleteErr.text || "").trim().split("\n")[0].slice(0, 300)
       root.errorText = strings.t("delete.failed").arg(
         exitCode === 2 || exitCode === 3 || exitCode === 4 || exitCode === 124 ? root.errorFor(exitCode, deleteErr.text) : (detail || ("exit " + exitCode)))
       return
     }
-    var result = String(deleteOut.text || "").trim()
+    let result = String(deleteOut.text || "").trim()
     root.notify(result === "deleted" ? strings.t("notify.deleted") : strings.t("notify.recycled"), label)
     root.closeDetails()
     root.loadEntries()
@@ -786,7 +786,7 @@ Item {
 
   function finishReveal(exitCode) {
     revealProc.environment = ({})
-    var value = String(revealOut.text || "")
+    let value = String(revealOut.text || "")
     if (exitCode === 0 && root.detailEntry) {
       root.revealedPassword = value.slice(0, 1000)
       revealTimer.restart()
@@ -796,7 +796,7 @@ Item {
   }
 
   function formatModified(iso) {
-    var d = new Date(iso)
+    let d = new Date(iso)
     if (isNaN(d.getTime())) return ""
     return d.toLocaleString(Qt.locale(Commons.I18n.formatLocale), Locale.ShortFormat)
   }
@@ -806,9 +806,9 @@ Item {
   // again inside earlier values, so a group named "Old%2" would show the
   // next value in its place, e.g. in a delete confirmation.
   function fmt(template) {
-    var args = Array.prototype.slice.call(arguments, 1)
+    let args = Array.prototype.slice.call(arguments, 1)
     return String(template).replace(/%(\d+)/g, function(m, n) {
-      var v = args[Number(n) - 1]
+      let v = args[Number(n) - 1]
       return v === undefined ? m : String(v)
     })
   }
@@ -829,12 +829,12 @@ Item {
   // (readable through /proc and inherited by every child process); runHelper
   // writes them to the helper's stdin instead.
   function helperEnv(extra) {
-    var env = {
+    let env = {
       KP_DB: root.databasePath,
       KP_KEYFILE: root.keyFile,
       KP_CLEAR_SECONDS: String(root.clipboardSeconds)
     }
-    for (var k in extra) env[k] = extra[k]
+    for (let k in extra) env[k] = extra[k]
     return env
   }
 
@@ -848,7 +848,7 @@ Item {
   }
 
   function errorFor(exitCode, stderrText) {
-    var detail = String(stderrText || "").trim().split("\n")[0].slice(0, 200)
+    let detail = String(stderrText || "").trim().split("\n")[0].slice(0, 200)
     if (exitCode === 2) return strings.t("error.credentials")
     if (exitCode === 3) return strings.t("error.notFound")
     if (exitCode === 4) return strings.t("error.keyfile")
@@ -886,7 +886,7 @@ Item {
   }
 
   function finishPick(exitCode) {
-    var picked = String(pickOut.text || "").trim().split("\n")[0].slice(0, 4096)
+    let picked = String(pickOut.text || "").trim().split("\n")[0].slice(0, 4096)
     if (exitCode === 0 && picked !== "") {
       if (root.pickTarget === "keyFile") {
         root.saveSetting("keyFile", picked)
@@ -913,7 +913,7 @@ Item {
   // ── Unlock / reload / lock ───────────────────────────────────────────
   function unlock() {
     if (root.busy) return
-    var path = root.databasePath.trim()
+    let path = root.databasePath.trim()
     if (path === "") { root.errorText = strings.t("error.noDatabase"); return }
     root.databasePath = path
     root.masterPassword = passwordField.text
@@ -937,31 +937,31 @@ Item {
       root.pendingEntries = []
       root.groups = root.pendingGroups.slice().sort(function(a, b) { return root.compareText(a.path, b.path) })
       root.pendingGroups = []
-      var wasUnlocked = root.unlocked
+      let wasUnlocked = root.unlocked
       root.unlocked = true
       passwordField.text = ""
       autoLockTimer.restart()
       if (!wasUnlocked) {
         // A database whose entries all live in one top-level group (common:
         // everything under "General") opens with that group expanded.
-        var top = Object.keys(root.tree.groups)
+        let top = Object.keys(root.tree.groups)
         root.expanded = top.length === 1 && root.tree.entries.length === 0
-          ? (function() { var o = {}; o[root.tree.groups[top[0]].path] = true; return o })()
+          ? (function() { let o = {}; o[root.tree.groups[top[0]].path] = true; return o })()
           : ({})
         root.selectedIndex = 0
         rememberProc.environment = ({ KP_DB: root.databasePath })
         rememberProc.running = true
       }
       if (root.pendingSelectGroupPath !== "") {
-        var wantedPath = root.pendingSelectGroupPath
+        let wantedPath = root.pendingSelectGroupPath
         root.pendingSelectGroupPath = ""
         root.filterText = ""
         root.selectGroup(wantedPath)
       }
       if (root.pendingSelectUuid !== "") {
-        var wanted = root.pendingSelectUuid
+        let wanted = root.pendingSelectUuid
         root.pendingSelectUuid = ""
-        for (var i = 0; i < root.entries.length; i++) {
+        for (let i = 0; i < root.entries.length; i++) {
           if (root.entries[i].uuid === wanted) { root.openDetails(root.entries[i]); break }
         }
       }
@@ -971,7 +971,7 @@ Item {
     root.pendingEntries = []
     root.pendingGroups = []
     root.pendingSelectUuid = ""
-    var message = root.errorFor(exitCode, listErr.text)
+    let message = root.errorFor(exitCode, listErr.text)
     // A failed reload (password changed, file moved) locks rather than
     // keep showing a state we can no longer act on.
     root.lock()
@@ -980,7 +980,7 @@ Item {
   }
 
   function lock() {
-    var wasUnlocked = root.unlocked
+    let wasUnlocked = root.unlocked
     root.masterPassword = ""
     root.unlocked = false
     root.entries = []
@@ -1021,14 +1021,14 @@ Item {
 
   function finishCopy(exitCode) {
     copyProc.environment = ({})
-    var label = root.pendingAttr === "field" ? root.pendingField : strings.t("attr." + root.pendingAttr)
+    let label = root.pendingAttr === "field" ? root.pendingField : strings.t("attr." + root.pendingAttr)
     if (exitCode !== 0) {
-      var detail = String(copyErr.text || "").trim().split("\n")[0].slice(0, 200)
+      let detail = String(copyErr.text || "").trim().split("\n")[0].slice(0, 200)
       root.errorText = strings.t("error.copy").arg(
         exitCode === 5 && detail !== "" ? detail : root.errorFor(exitCode, copyErr.text))
       return
     }
-    var secret = root.pendingAttr === "password" || root.pendingAttr === "totp" || root.pendingAttr === "field"
+    let secret = root.pendingAttr === "password" || root.pendingAttr === "totp" || root.pendingAttr === "field"
     root.notify(strings.t("notify.copied").arg(label),
       secret && root.clipboardSeconds > 0
         ? root.fmt(strings.t("notify.clears"), root.pendingLabel, root.clipboardSeconds)
@@ -1039,7 +1039,7 @@ Item {
   function openUrl(entry) {
     if (!entry) return
     root.touch()
-    var url = String(entry.url).trim()
+    let url = String(entry.url).trim()
     if (/^https?:\/\//i.test(url)) {
       Qt.openUrlExternally(url)
       if (root.closeOnCopy) root.close()
@@ -1055,7 +1055,7 @@ Item {
     stdout: SplitParser {
       onRead: data => {
         try {
-          var e = JSON.parse(data)
+          let e = JSON.parse(data)
           if (e && e.kind === "group") {
             if (root.pendingGroups.length < 5000 && typeof e.uuid === "string")
               root.pendingGroups.push({
@@ -1142,7 +1142,7 @@ Item {
     enabled: root.unlocked && root.lockWithScreen
     function onRawEvent(event) {
       if (String(event && event.name) !== "openwindow") return
-      var parts = String(event.data || "").split(",")
+      let parts = String(event.data || "").split(",")
       if (parts.length > 2 && parts[2] === root.screensaverClass) root.lock()
     }
   }
@@ -1154,18 +1154,32 @@ Item {
   // is in use and needs nothing from another plugin. It also catches
   // suspend, which Omarchy locks the screen for first.
   function sessionLocked() {
-    var monitors = Hyprland.monitors ? Hyprland.monitors.values : []
-    for (var i = 0; i < monitors.length; i++) {
-      var ipc = monitors[i] ? monitors[i].lastIpcObject : null
+    let monitors = Hyprland.monitors ? Hyprland.monitors.values : []
+    for (let i = 0; i < monitors.length; i++) {
+      let ipc = monitors[i] ? monitors[i].lastIpcObject : null
       if (ipc && Array.isArray(ipc.solitaryBlockedBy) && ipc.solitaryBlockedBy.indexOf("LOCK") !== -1) return true
     }
     return false
   }
 
+  // Omarchy 4.6+ tells bar plugins about the session lock through the bar
+  // API (PluginBarApi.sessionLocked): react the moment it turns on.
+  readonly property bool barReportsLock: !!root.bar && ("sessionLocked" in root.bar)
+
+  Connections {
+    target: root.barReportsLock ? root.bar : null
+    enabled: root.unlocked && root.lockWithScreen
+    ignoreUnknownSignals: true
+    function onSessionLockedChanged() {
+      if (root.bar && root.bar.sessionLocked) root.lock()
+    }
+  }
+
+  // Older shells don't report it, so poll Hyprland's state instead.
   Timer {
     interval: 2000
     repeat: true
-    running: root.unlocked && root.lockWithScreen
+    running: root.unlocked && root.lockWithScreen && !root.barReportsLock
     onTriggered: {
       // Reads the state from the previous refresh, then asks for a new one.
       if (root.sessionLocked()) root.lock()
@@ -1390,7 +1404,7 @@ Item {
               tooltipText: strings.t("action.lock")
               visible: root.unlocked
               foreground: root.foreground
-              hoverColor: Color.urgent
+              hoverColor: Commons.Color.urgent
               onClicked: root.lock()
             }
 
@@ -1490,7 +1504,7 @@ Item {
         visible: root.errorText !== ""
         width: parent.width
         text: root.errorText
-        color: Color.urgent
+        color: Commons.Color.urgent
         wrapMode: Text.WordWrap
         font.pixelSize: Style.font.bodySmall
       }
@@ -1504,8 +1518,8 @@ Item {
         placeholderText: strings.t("field.filter")
         onTextEdited: { root.filterText = text; root.touch() }
         Keys.onPressed: function(event) {
-          var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
-          var shift = (event.modifiers & Qt.ShiftModifier) !== 0
+          let ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+          let shift = (event.modifiers & Qt.ShiftModifier) !== 0
           if (event.key === Qt.Key_Escape) {
             if (root.confirmGroup) root.confirmGroup = null
             else if (root.searching) root.filterText = ""
@@ -1580,8 +1594,8 @@ Item {
         implicitHeight: groupConfirmRow.implicitHeight + Style.space(16)
         height: visible ? implicitHeight : 0
         radius: Style.cornerRadius
-        color: Util.alpha(Color.urgent, 0.12)
-        border.color: Util.alpha(Color.urgent, 0.5)
+        color: Util.alpha(Commons.Color.urgent, 0.12)
+        border.color: Util.alpha(Commons.Color.urgent, 0.5)
         border.width: 1
 
         RowLayout {
@@ -1594,11 +1608,11 @@ Item {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             text: {
-              var g = root.confirmGroup
+              let g = root.confirmGroup
               if (!g) return ""
               if (g.method === "refuse")
                 return g.reason === "disabled" ? strings.t("group.refuseDisabled") : strings.t("group.refuseMissing")
-              var what = strings.tn("group.entries", g.count).arg(Commons.I18n.formatNumber(g.count))
+              let what = strings.tn("group.entries", g.count).arg(Commons.I18n.formatNumber(g.count))
               return root.fmt(strings.t("group.confirmRecycle"), g.path, what)
             }
           }
@@ -1618,7 +1632,7 @@ Item {
             iconText: groupDeleteProc.running ? "" : ""
             iconSpinning: groupDeleteProc.running
             bordered: true
-            foreground: Color.urgent
+            foreground: Commons.Color.urgent
             enabled: !groupDeleteProc.running
             onClicked: root.deleteGroup()
           }
@@ -1790,7 +1804,7 @@ Item {
         spacing: Style.space(6)
 
         Keys.onPressed: function(event) {
-          var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+          let ctrl = (event.modifiers & Qt.ControlModifier) !== 0
           if (event.key === Qt.Key_Escape) {
             root.closeEditor()
           } else if (ctrl && event.key === Qt.Key_S) {
@@ -1911,7 +1925,7 @@ Item {
           height: Math.min(Math.max(notesEditFlick.contentHeight + Style.space(12), Style.space(64)), Style.space(140))
           radius: Style.cornerRadius
           color: Util.alpha(root.foreground, notesEdit.activeFocus ? 0.08 : 0.05)
-          border.color: notesEdit.activeFocus ? Color.accent : Util.alpha(root.foreground, 0.15)
+          border.color: notesEdit.activeFocus ? Commons.Color.accent : Util.alpha(root.foreground, 0.15)
           border.width: 1
 
           Flickable {
@@ -1932,7 +1946,7 @@ Item {
               activeFocusOnTab: true
               readOnly: saveProc.running || root.editorNotesTruncated
               color: root.foreground
-              selectionColor: Util.alpha(Color.accent, 0.35)
+              selectionColor: Util.alpha(Commons.Color.accent, 0.35)
               selectedTextColor: root.foreground
               font.family: root.fontFamily
               font.pixelSize: Style.font.body
@@ -1960,7 +1974,7 @@ Item {
           width: parent.width
           wrapMode: Text.WordWrap
           text: root.editorError
-          color: Color.urgent
+          color: Commons.Color.urgent
           font.pixelSize: Style.font.bodySmall
         }
 
@@ -2054,7 +2068,7 @@ Item {
           width: parent.width
           wrapMode: Text.WordWrap
           text: root.groupFormError
-          color: Color.urgent
+          color: Commons.Color.urgent
           font.pixelSize: Style.font.bodySmall
         }
 
@@ -2102,9 +2116,9 @@ Item {
           width: 0
           height: 0
           Keys.onPressed: function(event) {
-            var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
-            var shift = (event.modifiers & Qt.ShiftModifier) !== 0
-            var entry = root.detailEntry
+            let ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+            let shift = (event.modifiers & Qt.ShiftModifier) !== 0
+            let entry = root.detailEntry
             if (root.confirmDelete && event.key === Qt.Key_Escape) {
               root.confirmDelete = false
             } else if (event.key === Qt.Key_Delete) {
@@ -2177,7 +2191,7 @@ Item {
             iconText: "\uf1f8"
             tooltipText: strings.t("delete.button")
             foreground: root.foreground
-            hoverColor: Color.urgent
+            hoverColor: Commons.Color.urgent
             enabled: root.detailData !== null && !deleteProc.running && !saveProc.running
             onClicked: root.askDelete()
           }
@@ -2190,8 +2204,8 @@ Item {
           implicitHeight: confirmRow.implicitHeight + Style.space(16)
           height: implicitHeight
           radius: Style.cornerRadius
-          color: Util.alpha(Color.urgent, 0.12)
-          border.color: Util.alpha(Color.urgent, 0.5)
+          color: Util.alpha(Commons.Color.urgent, 0.12)
+          border.color: Util.alpha(Commons.Color.urgent, 0.5)
           border.width: 1
 
           RowLayout {
@@ -2224,7 +2238,7 @@ Item {
               iconText: deleteProc.running ? "\uf110" : ""
               iconSpinning: deleteProc.running
               bordered: true
-              foreground: Color.urgent
+              foreground: Commons.Color.urgent
               enabled: !deleteProc.running
               onClicked: root.deleteEntry()
             }
@@ -2324,18 +2338,19 @@ Item {
               model: root.detailData ? root.detailData.fields : []
 
               DetailRow {
+                id: fieldRow
                 required property var modelData
-                label: modelData.key
-                value: modelData.protected ? "\u2022\u2022\u2022\u2022\u2022\u2022" : modelData.value
-                dim: modelData.protected
+                label: fieldRow.modelData.key
+                value: fieldRow.modelData.protected ? "\u2022\u2022\u2022\u2022\u2022\u2022" : fieldRow.modelData.value
+                dim: fieldRow.modelData.protected
 
                 PanelActionButton {
-                  visible: modelData.protected || modelData.value !== ""
+                  visible: fieldRow.modelData.protected || fieldRow.modelData.value !== ""
                   iconText: "\uf0c5"
-                  tooltipText: strings.t("details.copyField").arg(modelData.key)
+                  tooltipText: strings.t("details.copyField").arg(fieldRow.modelData.key)
                   foreground: root.foreground
                   enabled: !copyProc.running
-                  onClicked: root.copy(root.detailEntry, "field", modelData.key)
+                  onClicked: root.copy(root.detailEntry, "field", fieldRow.modelData.key)
                 }
               }
             }
@@ -2394,9 +2409,9 @@ Item {
                   : root.detailData === null ? strings.t("details.loading")
                   : root.detailData.notes !== "" ? root.detailData.notes
                   : strings.t("details.noNotes")
-                color: root.detailError !== "" ? Color.urgent
+                color: root.detailError !== "" ? Commons.Color.urgent
                   : root.detailData !== null && root.detailData.notes !== "" ? root.foreground : root.muted
-                selectionColor: Util.alpha(Color.accent, 0.35)
+                selectionColor: Util.alpha(Commons.Color.accent, 0.35)
                 selectedTextColor: root.foreground
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.body
@@ -2453,7 +2468,7 @@ Item {
         anchors.topMargin: 1
         anchors.bottomMargin: 1
         radius: Style.cornerRadius
-        color: rowItem.selected ? Util.alpha(Color.accent, 0.22)
+        color: rowItem.selected ? Util.alpha(Commons.Color.accent, 0.22)
           : rowItem.hot ? Util.alpha(root.foreground, 0.08) : "transparent"
 
         Rectangle {
@@ -2461,7 +2476,7 @@ Item {
           width: Style.space(3)
           height: parent.height - Style.space(8)
           radius: width / 2
-          color: Color.accent
+          color: Commons.Color.accent
           anchors.left: parent.left
           anchors.verticalCenter: parent.verticalCenter
         }
@@ -2499,7 +2514,7 @@ Item {
           Layout.preferredWidth: Style.space(16)
           horizontalAlignment: Text.AlignHCenter
           text: rowItem.isGroup ? (rowItem.modelData.open ? "" : "") : ""
-          color: rowItem.isGroup ? Color.accent : root.muted
+          color: rowItem.isGroup ? Commons.Color.accent : root.muted
           font.pixelSize: Style.font.body
         }
 
@@ -2559,7 +2574,7 @@ Item {
             iconText: ""
             tooltipText: strings.t("group.deleteButton")
             foreground: root.foreground
-            hoverColor: Color.urgent
+            hoverColor: Commons.Color.urgent
             enabled: !groupDeleteProc.running
             onClicked: { root.selectedIndex = rowItem.index; root.askDeleteGroup(rowItem.modelData.path) }
           }

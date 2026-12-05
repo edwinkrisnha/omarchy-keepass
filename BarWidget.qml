@@ -1,6 +1,4 @@
 import QtQuick
-import Quickshell
-import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -9,60 +7,43 @@ BarWidget {
   id: root
   moduleName: "edwin.keepass"
 
-  readonly property bool opened: panelLoader.item ? panelLoader.item.opened === true : false
-  readonly property bool unlocked: panelLoader.item ? panelLoader.item.unlocked === true : false
-  readonly property string databaseName: panelLoader.item ? panelLoader.item.databaseName : ""
+  readonly property bool opened: panel.opened
+  readonly property bool unlocked: panel.unlocked
+  readonly property string databaseName: panel.databaseName
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
-  function injectPanel() {
-    var target = panelLoader.item
-    if (!target) return
-    if ("bar" in target) target.bar = root.bar
-    if ("anchorItem" in target) target.anchorItem = button
-    if ("host" in target) target.host = root
-  }
+  function open() { panel.open() }
+  function close() { panel.close() }
+  function toggle() { panel.toggle() }
+  function lock() { panel.lock() }
 
-  function open() {
-    if (panelLoader.item && panelLoader.item.open) panelLoader.item.open()
-  }
+  // A single icon, so it spans the bar's thickness either way: full height
+  // on a horizontal bar, full width on a vertical (left/right) one. The
+  // icon's own slot sets the other dimension.
+  implicitWidth: root.vertical ? Math.max(root.barSize, button.implicitWidth) : button.implicitWidth
+  implicitHeight: root.vertical ? button.implicitHeight : Math.max(root.barSize, button.implicitHeight)
 
-  function close() {
-    if (panelLoader.item && panelLoader.item.close) panelLoader.item.close()
-  }
-
-  function toggle() {
-    if (panelLoader.item && panelLoader.item.toggle) panelLoader.item.toggle()
-  }
-
-  function lock() {
-    if (panelLoader.item && panelLoader.item.lock) panelLoader.item.lock()
-  }
-
-  implicitWidth: button.implicitWidth
-  implicitHeight: button.implicitHeight
-
-  onBarChanged: injectPanel()
-
-  Loader {
-    id: panelLoader
-    active: true
-    source: Qt.resolvedUrl("Panel.qml")
+  // The panel itself (KeePassPanel.qml, beside this file). It draws its own
+  // popup card, so the item stays hidden in the bar.
+  KeePassPanel {
+    id: panel
     visible: false
-    onLoaded: {
-      root.injectPanel()
-      Qt.callLater(root.injectPanel)
-    }
+    bar: root.bar
+    anchorItem: button
+    host: root
   }
 
   // omarchy-shell edwin.keepass toggle|open|close|lock
-  ShellIpc {
+  // Untyped on purpose: Quickshell registers these as (): void all the same,
+  // and return-type annotations on IPC functions make qmllint abort.
+  Commons.ShellIpc {
     target: "edwin.keepass"
 
-    function open(): void { root.open() }
-    function close(): void { root.close() }
-    function toggle(): void { root.toggle() }
-    function lock(): void { root.broadcast("lock") }
+    function open() { root.open() }
+    function close() { root.close() }
+    function toggle() { root.toggle() }
+    function lock() { root.broadcast("lock") }
   }
 
   BarIconButton {
@@ -76,17 +57,18 @@ BarWidget {
       : strings.t("tooltip.locked")
     onPressed: root.toggle()
 
+    // Unlocked marker, placed from the icon's center (the button centers its
+    // icon) rather than the widget's corner: on a vertical bar the widget is
+    // as wide as the bar, and a corner dot would sit far from the icon.
     Rectangle {
       visible: root.unlocked
       width: Style.space(7)
       height: Style.space(7)
       radius: width / 2
-      color: Color.accent
-      anchors.right: parent.right
-      anchors.top: parent.top
-      anchors.rightMargin: Style.space(2)
-      anchors.topMargin: Style.space(2)
-      border.color: Color.popups.background
+      x: Math.round(parent.width / 2 + Style.space(3))
+      y: Math.round(parent.height / 2 - Style.space(10))
+      color: Commons.Color.accent
+      border.color: Commons.Color.popups.background
       border.width: 1
     }
   }

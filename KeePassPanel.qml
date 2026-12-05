@@ -920,9 +920,15 @@ Item {
     root.loadEntries()
   }
 
+  // Bumped by every lock. An unlock or reload remembers the value it started
+  // with and throws its result away if a lock happened while it ran.
+  property int lockGeneration: 0
+  property int listGeneration: 0
+
   function loadEntries() {
     if (root.busy) return
     root.busy = true
+    root.listGeneration = root.lockGeneration
     root.errorText = ""
     root.pendingEntries = []
     root.pendingGroups = []
@@ -932,6 +938,23 @@ Item {
   function finishList(exitCode) {
     root.busy = false
     listProc.environment = ({})
+    // Locked while this was running (the screen locked mid-unlock, say):
+    // the result belongs to a session that has ended.
+    if (root.listGeneration !== root.lockGeneration) {
+      root.pendingEntries = []
+      root.pendingGroups = []
+      root.pendingSelectUuid = ""
+      root.pendingSelectGroupPath = ""
+      return
+    }
+    // And never finish an unlock behind a locked screen, whichever way the
+    // lock was noticed (or not).
+    if (exitCode === 0 && root.lockWithScreen && root.screenLocked()) {
+      root.pendingEntries = []
+      root.pendingGroups = []
+      root.lock()
+      return
+    }
     if (exitCode === 0) {
       root.entries = root.pendingEntries
       root.pendingEntries = []
@@ -981,6 +1004,7 @@ Item {
 
   function lock() {
     let wasUnlocked = root.unlocked
+    root.lockGeneration++
     root.masterPassword = ""
     root.unlocked = false
     root.entries = []
@@ -1166,9 +1190,21 @@ Item {
   // API (PluginBarApi.sessionLocked): react the moment it turns on.
   readonly property bool barReportsLock: !!root.bar && ("sessionLocked" in root.bar)
 
+  // Whether the screen is locked right now, from the bar API when the shell
+  // provides it, or from Hyprland's last-reported state otherwise.
+  function screenLocked() {
+    if (root.barReportsLock) return root.bar.sessionLocked === true
+    return root.sessionLocked()
+  }
+
+  // Watched while unlocked and while an unlock or reload is running, so a
+  // lock that lands mid-unlock still cancels it (lock() bumps
+  // lockGeneration, which makes finishList discard the result).
+  readonly property bool watchScreenLock: root.lockWithScreen && (root.unlocked || root.busy)
+
   Connections {
     target: root.barReportsLock ? root.bar : null
-    enabled: root.unlocked && root.lockWithScreen
+    enabled: root.watchScreenLock
     ignoreUnknownSignals: true
     function onSessionLockedChanged() {
       if (root.bar && root.bar.sessionLocked) root.lock()
@@ -1179,7 +1215,10 @@ Item {
   Timer {
     interval: 2000
     repeat: true
-    running: root.unlocked && root.lockWithScreen && !root.barReportsLock
+    running: root.watchScreenLock && !root.barReportsLock
+    // Fresh state as soon as watching starts, so the first check (or the
+    // one when an unlock finishes) doesn't read a stale cache.
+    onRunningChanged: if (running) Hyprland.refreshMonitors()
     onTriggered: {
       // Reads the state from the previous refresh, then asks for a new one.
       if (root.sessionLocked()) root.lock()
